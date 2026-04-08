@@ -1,0 +1,245 @@
+---
+title: "Visit Requests"
+description: "Allow clients to express interest in visiting a property; agents accept or reject, and accepted requests automatically create a calendar event."
+keywords: ["visit requests", "client", "schedule", "accept", "reject", "calendar"]
+---
+
+## Overview
+
+Visit requests let clients express interest in viewing a property without an agent directly scheduling it. A client submits a request with their preferred datetime; the responsible agent is notified and can accept or reject it.
+
+When an agent **accepts** a request, a `CalendarEvent` is automatically created in the shared team calendar. The request is then linked to that event via `calendarEventId`.
+
+### Request statuses
+
+| Status     | Meaning                                                                 |
+| ---------- | ----------------------------------------------------------------------- |
+| `PENDING`  | The client submitted the request; the agent has not yet responded       |
+| `ACCEPTED` | The agent accepted; a calendar event was created automatically          |
+| `REJECTED` | The agent rejected the request                                          |
+
+---
+
+## POST /api/visit-requests
+
+A client submits a request to visit a property. The agent responsible for that property is notified automatically.
+
+**Authentication:** JWT required.
+
+### Request body
+
+<ParamField body="propertyId" type="string" required>
+  ID of the property the client wants to visit.
+</ParamField>
+
+<ParamField body="propertyName" type="string" required>
+  Display name of the property.
+</ParamField>
+
+<ParamField body="agentId" type="string" required>
+  ID of the agent responsible for the property. This agent will receive the notification.
+</ParamField>
+
+<ParamField body="agentName" type="string" required>
+  Full name of the agent.
+</ParamField>
+
+<ParamField body="clientId" type="string" required>
+  ID of the client submitting the request.
+</ParamField>
+
+<ParamField body="clientName" type="string" required>
+  Full name of the client.
+</ParamField>
+
+<ParamField body="clientEmail" type="string" required>
+  Email address of the client for follow-up contact.
+</ParamField>
+
+<ParamField body="clientPhone" type="string">
+  Phone number of the client (optional).
+</ParamField>
+
+<ParamField body="preferredDateTime" type="string" required>
+  The client's preferred visit datetime in ISO 8601 format. Example: `2026-04-15T10:00:00`
+</ParamField>
+
+<ParamField body="alternativeDateTime" type="string">
+  A backup datetime if the preferred slot is unavailable.
+</ParamField>
+
+<ParamField body="message" type="string">
+  An optional message from the client to the agent (e.g., specific questions about the property).
+</ParamField>
+
+### Response
+
+`201 Created` — Returns the newly created `VisitRequest` with `status: PENDING`.
+
+<ResponseField name="success" type="boolean" required>
+  `true` when the request was created successfully.
+</ResponseField>
+
+<ResponseField name="data" type="object" required>
+  <Expandable title="VisitRequest properties">
+    <ResponseField name="_id" type="string">Unique identifier of the visit request.</ResponseField>
+    <ResponseField name="propertyId" type="string">ID of the property.</ResponseField>
+    <ResponseField name="propertyName" type="string">Display name of the property.</ResponseField>
+    <ResponseField name="agentId" type="string">ID of the responsible agent.</ResponseField>
+    <ResponseField name="agentName" type="string">Full name of the agent.</ResponseField>
+    <ResponseField name="clientId" type="string">ID of the requesting client.</ResponseField>
+    <ResponseField name="clientName" type="string">Full name of the client.</ResponseField>
+    <ResponseField name="clientEmail" type="string">Client's email address.</ResponseField>
+    <ResponseField name="clientPhone" type="string">Client's phone number.</ResponseField>
+    <ResponseField name="preferredDateTime" type="string">Client's preferred visit time (ISO 8601).</ResponseField>
+    <ResponseField name="alternativeDateTime" type="string">Client's alternative visit time (ISO 8601).</ResponseField>
+    <ResponseField name="message" type="string">Optional message from the client.</ResponseField>
+    <ResponseField name="status" type="string">Current status: `PENDING`, `ACCEPTED`, or `REJECTED`.</ResponseField>
+    <ResponseField name="calendarEventId" type="string">
+      ID of the `CalendarEvent` created when the request is accepted. `null` while the request is `PENDING` or `REJECTED`.
+    </ResponseField>
+    <ResponseField name="notificationSent" type="boolean">Whether the agent notification was delivered successfully.</ResponseField>
+    <ResponseField name="createdAt" type="string">ISO 8601 datetime when the request was submitted.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+### Example: submit a visit request
+
+```bash
+curl -X POST https://api.example.com/api/visit-requests \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "propertyId": "prop_local_003",
+    "propertyName": "Local Comercial Av. Principal",
+    "agentId": "agent_002",
+    "agentName": "Jane Smith",
+    "clientId": "client_001",
+    "clientName": "Boo Client",
+    "clientEmail": "client1@example.com",
+    "clientPhone": "+591 70000001",
+    "preferredDateTime": "2026-04-16T10:00:00",
+    "alternativeDateTime": "2026-04-17T14:00:00",
+    "message": "I am interested in the commercial space on the ground floor."
+  }'
+```
+
+---
+
+## GET /api/visit-requests/agent/\{agentId\}
+
+Retrieve all pending visit requests addressed to a specific agent. Use this to populate the agent's incoming requests inbox.
+
+**Authentication:** JWT required.
+
+### Path parameters
+
+<ParamField path="agentId" type="string" required>
+  ID of the agent whose pending requests to retrieve.
+</ParamField>
+
+### Response
+
+Array of `VisitRequest` objects with `status: PENDING`, ordered by `createdAt` descending.
+
+---
+
+## GET /api/visit-requests/client/\{clientId\}
+
+Retrieve all visit requests submitted by a specific client, regardless of status. Clients use this to track the progress of their requests.
+
+**Authentication:** JWT required.
+
+### Path parameters
+
+<ParamField path="clientId" type="string" required>
+  ID of the client whose requests to retrieve.
+</ParamField>
+
+### Response
+
+Array of `VisitRequest` objects for the given client, across all statuses.
+
+---
+
+## GET /api/visit-requests/count/property/\{propertyId\}
+
+Return the total number of visit requests submitted for a given property. Useful for showing demand signals on a property listing.
+
+**Authentication:** JWT required.
+
+### Path parameters
+
+<ParamField path="propertyId" type="string" required>
+  ID of the property.
+</ParamField>
+
+### Response
+
+<ResponseField name="data" type="number" required>
+  Total count of visit requests for the property across all statuses.
+</ResponseField>
+
+---
+
+## PATCH /api/visit-requests/\{id\}/accept
+
+An agent accepts a visit request. This action:
+
+1. Updates the request `status` to `ACCEPTED`.
+2. Creates a new `CalendarEvent` (type `CLIENT_REQUEST`, status `SCHEDULED`) using the client's `preferredDateTime` as the start time.
+3. Links the two records via `calendarEventId` on the `VisitRequest`.
+
+**Authentication:** JWT required. The agent's ID must be sent in the `X-Agent-Id` header.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  ID of the visit request to accept.
+</ParamField>
+
+### Headers
+
+<ParamField header="X-Agent-Id" type="string" required>
+  ID of the agent accepting the request. Must match the `agentId` on the request.
+</ParamField>
+
+### Response
+
+The updated `VisitRequest` with `status: ACCEPTED` and a populated `calendarEventId`.
+
+<Note>
+  The calendar event is created using the client's `preferredDateTime` as the start time. The end time defaults to one hour after the start. If you need to override these times, schedule the visit directly using `POST /api/visits` after acceptance.
+</Note>
+
+### Example: accept a visit request
+
+```bash
+curl -X PATCH https://api.example.com/api/visit-requests/req_001/accept \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: agent_002"
+```
+
+---
+
+## PATCH /api/visit-requests/\{id\}/reject
+
+An agent rejects a visit request. The request `status` is updated to `REJECTED`. No calendar event is created.
+
+**Authentication:** JWT required. The agent's ID must be sent in the `X-Agent-Id` header.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  ID of the visit request to reject.
+</ParamField>
+
+### Headers
+
+<ParamField header="X-Agent-Id" type="string" required>
+  ID of the agent rejecting the request.
+</ParamField>
+
+### Response
+
+The updated `VisitRequest` with `status: REJECTED`.

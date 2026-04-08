@@ -1,0 +1,537 @@
+---
+title: "Data Model"
+description: "MongoDB collections in the inmobiliaria_db database: document schemas, field types, discriminators, embedded sub-documents, and compound indexes."
+keywords: ["mongodb", "data model", "collections", "schema", "indexes"]
+---
+
+All services share a single MongoDB database: **`inmobiliaria_db`**. Each service owns a distinct set of collections and never reads another service's collections directly — inter-service data is fetched through the service's REST API or Feign client.
+
+<Note>
+  The only exception is `identity-service`, which reads the `roles` collection via the native MongoDB driver on the authentication hot path to avoid a blocking Feign round-trip.
+</Note>
+
+## Collections overview
+
+| Collection | Owner service | Description |
+|---|---|---|
+| `users` | identity-service | Authentication credentials and account state |
+| `roles` | access-control-service | Role definitions with embedded permission lists |
+| `permissions_catalog` | access-control-service | Master catalog of all available permissions |
+| `persons` | user-service | Polymorphic person profiles |
+| `properties` | property-service | Property listings with embedded history arrays |
+| `calendar_events` | visit-calendar-service | Scheduled visits on the shared team calendar |
+| `visit_requests` | visit-calendar-service | Client-initiated visit requests |
+| `reassignment_requests` | visit-calendar-service | Agent-to-agent visit reassignment requests |
+| `email_logs` | notification-service | Log of every email send attempt |
+| `favorites` | user-service | Active client favourites |
+| `favorite_history` | user-service | Toggle history for client favourites |
+| `audit_logs` | user-service | Person profile change audit trail |
+
+---
+
+## Collection details
+
+<AccordionGroup>
+
+<Accordion title="users — identity-service">
+
+Stores authentication credentials and account lifecycle state. The `emailNormalized` field carries a unique index.
+
+```json
+{
+  "_id":                       "usr_test_agent_1",
+  "firstName":                 "John",
+  "lastName":                  "Doe",
+  "fullName":                  "John Doe",
+  "email":                     "agent1@user",
+  "emailNormalized":           "agent1@user",
+  "passwordHash":              "$2b$12$...",
+  "userType":                  "EMPLOYEE",
+  "status":                    "ACTIVE",
+  "temporaryPassword":         false,
+  "temporaryPasswordExpiresAt": null,
+  "mustChangePassword":        false,
+  "passwordChangedAt":         null,
+  "failedLoginAttempts":       0,
+  "lockedUntil":               null,
+  "lastLoginAt":               null,
+  "primaryRoleIds":            ["rol_agent"],
+  "activeEmploymentCycleId":   null,
+  "metadata":                  { "testing": true },
+  "refreshToken":              null,
+  "refreshTokenExpiresAt":     null,
+  "createdAt":                 "2025-01-01T00:00:00Z",
+  "updatedAt":                 "2025-01-01T00:00:00Z",
+  "createdBy":                 "system"
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `_id` | String | Application-assigned (e.g. `usr_test_agent_1`) |
+| `emailNormalized` | String | Unique index; lowercased and trimmed for case-insensitive lookup |
+| `passwordHash` | String | BCrypt hash (12 rounds) |
+| `userType` | String enum | `ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT` |
+| `status` | String enum | `ACTIVE`, `INACTIVE`, `LOCKED` |
+| `primaryRoleIds` | String[] | IDs referencing `roles._id` |
+| `mustChangePassword` | Boolean | Forces password change on next login |
+| `refreshToken` | String | Hashed refresh token; null when no active session |
+| `failedLoginAttempts` | Integer | Resets to 0 on successful login |
+| `lockedUntil` | Instant | Set when `failedLoginAttempts` exceeds threshold |
+
+**Indexes:**
+- `uk_users_email` — unique on `emailNormalized`
+- `idx_users_status` — on `status`
+- `activeEmploymentCycleId` — single-field index
+
+</Accordion>
+
+<Accordion title="roles — access-control-service">
+
+Stores role definitions. Each role embeds a list of `PermissionEntry` sub-documents rather than referencing `permissions_catalog`. This means permission lookups require no join. The `type` field distinguishes built-in `SYSTEM` roles from user-created `CUSTOM` roles.
+
+```json
+{
+  "_id":         "rol_admin",
+  "code":        "ADMIN",
+  "name":        "Administrator",
+  "description": "Full system access",
+  "type":        "SYSTEM",
+  "active":      true,
+  "version":     1,
+  "permissions": [
+    { "resource": "users",      "action": "create", "scope": "ANY" },
+    { "resource": "properties", "action": "create", "scope": "ANY" },
+    { "resource": "auth",       "action": "login",  "scope": "ANY" }
+  ],
+  "createdAt":   "2025-01-01T00:00:00Z",
+  "updatedAt":   "2025-01-01T00:00:00Z",
+  "createdBy":   "system"
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `code` | String | Unique; machine-readable identifier (e.g. `AGENT`) |
+| `name` | String | Unique; human-readable label |
+| `type` | `RoleType` enum | `SYSTEM` (seeded, protected) or `CUSTOM` (user-created) |
+| `active` | Boolean | Inactive roles are excluded from validation |
+| `version` | Integer | Optimistic concurrency counter |
+| `permissions` | `PermissionEntry[]` | Embedded array — `resource`, `action`, `scope` |
+
+**`PermissionEntry` sub-document:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `resource` | String | Resource name (e.g. `properties`, `users`) |
+| `action` | String | Action name (e.g. `create`, `read`, `delete`) |
+| `scope` | `ScopeType` enum | `ANY` (all records) or `OWN` (caller's own records only) |
+
+**Indexes:**
+- `uk_roles_code` — unique on `code`
+- `uk_roles_name` — unique on `name`
+
+**Cache:** both `roles` and `permissionsCatalog` are held in Caffeine with a 60-second TTL and max 500 entries.
+
+</Accordion>
+
+<Accordion title="permissions_catalog — access-control-service">
+
+Master catalog of all valid permission combinations. A compound unique index enforces that the same `(resource, action, scope)` triple cannot be registered twice.
+
+```json
+{
+  "_id":         "perm_props_create",
+  "resource":    "properties",
+  "action":      "create",
+  "scope":       "ANY",
+  "description": "Create props",
+  "active":      true,
+  "createdAt":   "2025-01-01T00:00:00Z",
+  "updatedAt":   "2025-01-01T00:00:00Z",
+  "createdBy":   "system"
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `resource` | String | Resource being protected |
+| `action` | String | Operation on the resource |
+| `scope` | `ScopeType` enum | `ANY` or `OWN` |
+| `active` | Boolean | Inactive permissions cannot be assigned to roles |
+
+**Indexes:**
+- `uk_permission_catalog_resource_action_scope` — unique compound on `{ resource, action, scope }`
+
+</Accordion>
+
+<Accordion title="persons — user-service">
+
+Polymorphic collection — all four person subtypes are stored together. Spring Data MongoDB uses the `_class` field as a discriminator to instantiate the correct Java subclass.
+
+**Discriminator values:**
+
+| `_class` | Subtype | Description |
+|---|---|---|
+| `admin` | `AdminDocument` | Platform administrator |
+| `employee` | `EmployeeDocument` | Real-estate agent or employee |
+| `owner` | `OwnerDocument` | Property owner |
+| `interested_client` | `InterestedClientDocument` | Prospective buyer or tenant |
+
+**Base fields (all subtypes):**
+
+```json
+{
+  "_id":        "person_usr_test_agent_1",
+  "_class":     "employee",
+  "authUserId": "usr_test_agent_1",
+  "firstName":  "John",
+  "lastName":   "Doe",
+  "fullName":   "John Doe",
+  "birthDate":  "1990-01-01T00:00:00Z",
+  "phone":      "222",
+  "email":      "agent1@user",
+  "personType": "EMPLOYEE",
+  "roleIds":    ["rol_agent"],
+  "customRole": false,
+  "auditLog":   [],
+  "createdAt":  "2025-01-01T00:00:00Z",
+  "updatedAt":  "2025-01-01T00:00:00Z",
+  "createdBy":  "system"
+}
+```
+
+**`employee` extra fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `department` | String | Department name (e.g. `Ventas`) |
+| `position` | String | Job title |
+| `hireDate` | LocalDate | Start date |
+| `assignedClientIds` | String[] | IDs of clients currently assigned to this agent |
+
+**`owner` extra fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `taxId` | String | Tax identifier (e.g. `NIT-111`) |
+| `address` | String | Owner's residential address |
+| `propertyIds` | String[] | IDs of properties owned |
+
+**`interested_client` extra fields:**
+
+| Field | Type | Description |
+|---|---|---|
+| `preferredContactMethod` | String | `EMAIL`, `PHONE`, etc. |
+| `budget` | String | Budget ceiling (stored as string for flexibility) |
+| `preferredZone` | String | Preferred neighbourhood or zone |
+| `preferredPropertyType` | String | `CASA`, `APARTAMENTO`, `LOCAL`, `TERRENO` |
+| `preferredRooms` | Integer | Minimum room count |
+| `activo` | Boolean | Logical active flag |
+| `lastActivityDate` | LocalDate | Last interaction date |
+| `fechaBaja` | LocalDate | Deactivation date |
+| `motivoBaja` | String | Reason for deactivation |
+
+**Indexes:**
+- `uk_persons_auth` — unique on `authUserId`
+- `idx_persons_type` — on `personType`
+
+</Accordion>
+
+<Accordion title="properties — property-service">
+
+Central property document. Embedded arrays track the full history of price changes (`priceHistory`), agent assignments (`assignmentHistory`), and status transitions (`statusHistory`). Images and documents are stored in MinIO; only metadata and URLs are stored in MongoDB.
+
+```json
+{
+  "_id":           "prop_venta_001",
+  "title":         "Casa de Lujo Zona Sur",
+  "address":       "Av. Principal 123",
+  "price":         250000.0,
+  "type":          "CASA",
+  "operationType": "VENTA",
+  "m2":            300.0,
+  "rooms":         4,
+  "status":        "DISPONIBLE",
+  "assignedAgentId": "usr_test_agent_1",
+  "ownerId":       "usr_test_owner_1",
+  "imageUrls":     [],
+  "images":        [],
+  "documents":     [],
+  "accessPolicy":  ["ROLE_AGENT", "ROLE_ADMIN"],
+  "assignmentHistory": [
+    { "agentId": "usr_test_agent_1", "assignedAt": "...", "assignedBy": "system" }
+  ],
+  "priceHistory":  [],
+  "statusHistory": [],
+  "deleted":       false,
+  "createdAt":     "2025-01-01T00:00:00Z",
+  "updatedAt":     "2025-01-01T00:00:00Z",
+  "createdBy":     "usr_test_agent_1"
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `type` | String | `CASA`, `APARTAMENTO`, `LOCAL`, `TERRENO` |
+| `operationType` | `OperationType` enum | `VENTA`, `ALQUILER`, `ANTICRETICO` |
+| `status` | String | `DISPONIBLE`, `RESERVADO`, `VENDIDO`, `EN_NEGOCIACION`, `ELIMINADO` |
+| `assignedAgentId` | String | Ref to `users._id` |
+| `ownerId` | String | Ref to `users._id` |
+| `imageUrls` | String[] | Public MinIO URLs for property photos |
+| `images` | `ImageMetadata[]` | MinIO key, filename, content type, size |
+| `documents` | `DocumentMetadata[]` | MinIO key, filename, access policy |
+| `accessPolicy` | Set\<String\> | Role strings that can access documents |
+| `assignmentHistory` | `AssignmentHistory[]` | `{ agentId, assignedAt, assignedBy }` |
+| `priceHistory` | `PriceHistory[]` | `{ oldPrice, newPrice, changedAt, changedBy }` |
+| `statusHistory` | `StatusHistory[]` | Status transitions with timestamps |
+| `deleted` | Boolean | Soft-delete flag; `true` hides from list queries |
+
+**Indexes:**
+- `idx_prop_agent` — on `assignedAgentId`
+- `idx_prop_owner` — on `ownerId`
+- `idx_prop_status` — on `status`
+
+</Accordion>
+
+<Accordion title="calendar_events — visit-calendar-service">
+
+Records scheduled visits on the shared team calendar. The two compound indexes support the two most frequent query patterns: conflict detection (by property + time window) and agent agenda (by agent + time window).
+
+```json
+{
+  "_id":            "evt_001",
+  "propertyId":     "prop_venta_001",
+  "propertyName":   "Casa de Lujo Zona Sur",
+  "propertyAddress":"Av. Principal 123",
+  "agentId":        "usr_test_agent_1",
+  "agentName":      "John Doe",
+  "startTime":      "2025-06-15T10:00:00",
+  "endTime":        "2025-06-15T11:00:00",
+  "type":           "VISIT",
+  "status":         "SCHEDULED",
+  "notes":          null,
+  "clientId":       null,
+  "clientName":     null,
+  "createdAt":      "2025-06-14T08:00:00"
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `type` | `EventType` enum | `VISIT` (agent-created) or `CLIENT_REQUEST` (from a visit request) |
+| `status` | `EventStatus` enum | `SCHEDULED`, `CONFIRMED`, `CANCELLED`, `COMPLETED` |
+| `clientId` | String | Populated only for `CLIENT_REQUEST` events |
+
+**Compound indexes:**
+
+| Index name | Definition | Purpose |
+|---|---|---|
+| `property_time_idx` | `{ propertyId, startTime, endTime }` | Conflict detection queries |
+| `agent_time_idx` | `{ agentId, startTime }` | Agent calendar and agenda queries |
+
+The conflict detection query filters out `CANCELLED` events so a cancelled slot can be rebooked:
+
+```javascript
+db.calendar_events.find({
+  propertyId: "<id>",
+  startTime: { $lt: <endTime> },
+  endTime:   { $gt: <startTime> },
+  status:    { $nin: ["CANCELLED"] }
+})
+```
+
+</Accordion>
+
+<Accordion title="visit_requests — visit-calendar-service">
+
+Client-submitted visit requests. Once an agent accepts a request, a `CalendarEvent` is created and the `calendarEventId` field is populated.
+
+```json
+{
+  "_id":               "req_001",
+  "propertyId":        "prop_anti_003",
+  "propertyName":      "Local Comercial Av. Principal",
+  "agentId":           "usr_test_agent_2",
+  "agentName":         "Jane Smith",
+  "clientId":          "usr_test_client_1",
+  "clientName":        "Boo Client",
+  "clientEmail":       "client1@user",
+  "clientPhone":       null,
+  "preferredDateTime": "2025-06-16T10:00:00",
+  "alternativeDateTime": null,
+  "message":           null,
+  "status":            "PENDING",
+  "calendarEventId":   null,
+  "notificationSent":  false,
+  "createdAt":         "2025-06-14T08:00:00",
+  "updatedAt":         "2025-06-14T08:00:00"
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `status` | `RequestStatus` enum | `PENDING`, `ACCEPTED`, `REJECTED` |
+| `calendarEventId` | String | Set when status transitions to `ACCEPTED` |
+| `notificationSent` | Boolean | Whether the email notification to the agent was dispatched |
+| `alternativeDateTime` | LocalDateTime | Optional fallback time proposed by the client |
+
+**Indexes:**
+- Single-field on `propertyId`, `agentId`, `clientId`
+- `idx_visit_agent_status` — compound on `{ agentId, status }` for the agent's inbox query
+
+</Accordion>
+
+<Accordion title="reassignment_requests — visit-calendar-service">
+
+Tracks requests from one agent to transfer a scheduled visit to a colleague.
+
+```json
+{
+  "_id":                "reasign_001",
+  "visitId":            "evt_001",
+  "requestingAgentId":  "usr_test_agent_1",
+  "destinationAgentId": "usr_test_agent_2",
+  "reason":             "Schedule conflict",
+  "status":             "PENDING",
+  "requestedAt":        "2025-06-14T09:00:00",
+  "repliedAt":          null,
+  "commentReply":       null
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `visitId` | String | ID of the `calendar_events` document to be transferred |
+| `requestingAgentId` | String | Agent who owns the current visit and wants to transfer it |
+| `destinationAgentId` | String | Agent being asked to take over |
+| `status` | `RequestStatus` enum | `PENDING`, `ACCEPTED`, `REJECTED` |
+| `commentReply` | String | Optional reply message from the destination agent |
+
+</Accordion>
+
+<Accordion title="email_logs — notification-service">
+
+Audit log for every email send attempt. `FAILED` records include the exception message in `errorMessage`.
+
+```json
+{
+  "_id":          "log_abc123",
+  "to":           "agent1@user",
+  "subject":      "Your temporary credentials",
+  "body":         "Hello John Doe, your temporary password is ...",
+  "status":       "SENT",
+  "errorMessage": null,
+  "createdAt":    "2025-01-01T00:00:00Z"
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `to` | String | Recipient email address |
+| `subject` | String | Email subject line |
+| `status` | `NotificationStatus` enum | `SENT` or `FAILED` |
+| `errorMessage` | String | JavaMail exception message; null on success |
+
+</Accordion>
+
+<Accordion title="favorites — user-service">
+
+Records a client's currently active favourite properties. The compound unique index on `{ authUserId, propertyId }` prevents duplicate entries and enables an efficient toggle operation (upsert by this pair).
+
+```json
+{
+  "_id":           "fav_001",
+  "authUserId":    "usr_test_client_1",
+  "propertyId":    "prop_venta_001",
+  "active":        true,
+  "createdAt":     "2025-06-01T12:00:00Z",
+  "lastToggledAt": "2025-06-01T12:00:00Z"
+}
+```
+
+**Indexes:**
+- `user_property_idx` — unique compound on `{ authUserId, propertyId }`
+- Single-field on `authUserId` and `propertyId`
+
+</Accordion>
+
+<Accordion title="favorite_history — user-service">
+
+Append-only log of every favourite toggle. `action` is either `ADDED` or `REMOVED`.
+
+```json
+{
+  "_id":        "fav_hist_001",
+  "authUserId": "usr_test_client_1",
+  "propertyId": "prop_venta_001",
+  "action":     "ADDED",
+  "timestamp":  "2025-06-01T12:00:00Z"
+}
+```
+
+**Indexes:**
+- Single-field on `authUserId` and `propertyId`
+
+</Accordion>
+
+<Accordion title="audit_logs — user-service">
+
+Captures every `CREATED` and `UPDATED` event on a person document. The `changes` array lists each field that changed with its before and after values.
+
+```json
+{
+  "_id":        "audit_001",
+  "timestamp":  "2025-06-10T14:30:00Z",
+  "changedBy":  "usr_test_admin",
+  "action":     "UPDATED",
+  "personId":   "person_usr_test_agent_1",
+  "personName": "John Doe",
+  "personType": "EMPLOYEE",
+  "changes": [
+    { "field": "department", "oldValue": "General", "newValue": "Ventas" }
+  ]
+}
+```
+
+**Key fields:**
+
+| Field | Type | Notes |
+|---|---|---|
+| `changedBy` | String | `authUserId` of the operator who made the change |
+| `action` | String | `CREATED` or `UPDATED` |
+| `changes` | `FieldChange[]` | `{ field, oldValue, newValue }` — one entry per changed field |
+
+</Accordion>
+
+</AccordionGroup>
+
+## Database indexes summary
+
+The following compound indexes are critical for performance and correctness:
+
+| Collection | Index name | Definition | Purpose |
+|---|---|---|---|
+| `permissions_catalog` | `uk_permission_catalog_resource_action_scope` | `{ resource, action, scope }` unique | Prevents duplicate permission entries |
+| `users` | `uk_users_email` | `{ emailNormalized }` unique | Fast login lookup, enforces email uniqueness |
+| `persons` | `uk_persons_auth` | `{ authUserId }` unique | Links person profile to auth user |
+| `calendar_events` | `property_time_idx` | `{ propertyId, startTime, endTime }` | Conflict detection range query |
+| `calendar_events` | `agent_time_idx` | `{ agentId, startTime }` | Agent calendar and agenda query |
+| `visit_requests` | `idx_visit_agent_status` | `{ agentId, status }` | Agent visit request inbox |
+| `favorites` | `user_property_idx` | `{ authUserId, propertyId }` unique | Efficient toggle upsert, prevents duplicates |

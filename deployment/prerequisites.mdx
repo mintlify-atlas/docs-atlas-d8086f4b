@@ -1,0 +1,177 @@
+---
+title: 'Prerequisites'
+description: 'Everything you need installed before running the Droca Inmob backend locally.'
+---
+
+<Info>
+  The backend runs **8 JVM processes simultaneously**. We recommend at least **8 GB of RAM** — 16 GB is more comfortable. Each Spring Boot service takes 256–512 MB of heap at startup, and the Maven build process briefly adds additional load per service.
+</Info>
+
+## Required tools
+
+### Java 21
+
+All eight microservices require **Java 21 (LTS)**. The Eclipse Temurin distribution is recommended.
+
+<CodeGroup>
+
+```bash linux / macOS
+java --version
+# Expected: openjdk 21.x.x ...
+```
+
+```cmd windows cmd
+java --version
+```
+
+</CodeGroup>
+
+Download OpenJDK 21 Temurin from [adoptium.net](https://adoptium.net/temurin/releases/?version=21).
+
+---
+
+### Apache Maven 3.8+
+
+Maven manages all service dependencies and runs the Spring Boot build lifecycle.
+
+<CodeGroup>
+
+```bash linux / macOS
+mvn --version
+# Expected: Apache Maven 3.8.x or 3.9.x
+```
+
+```cmd windows cmd
+mvn --version
+```
+
+</CodeGroup>
+
+Download from [maven.apache.org](https://maven.apache.org/download.cgi).
+
+---
+
+### MongoDB 7.0
+
+All services connect to a single shared MongoDB database (`inmobiliaria_db`). The easiest way to run it is with Docker.
+
+<Tabs>
+  <Tab title="Docker (recommended)">
+    Run the following command exactly as written — it sets the required credentials and creates a named volume for persistence:
+
+    ```bash
+    docker run --name TD_BD_Inmobiliaria -d -p 27017:27017 \
+      -e MONGO_INITDB_ROOT_USERNAME=admin \
+      -e MONGO_INITDB_ROOT_PASSWORD=admin \
+      -e MONGO_INITDB_DATABASE=inmobiliaria_db \
+      -v mongo_data:/data/db \
+      mongo:7.0
+    ```
+
+    | Flag | Effect |
+    |------|--------|
+    | `--name TD_BD_Inmobiliaria` | Names the container for easy reference |
+    | `-d` | Runs in the background |
+    | `-p 27017:27017` | Exposes MongoDB on the default port |
+    | `-e MONGO_INITDB_ROOT_USERNAME=admin` | Sets root username to `admin` |
+    | `-e MONGO_INITDB_ROOT_PASSWORD=admin` | Sets root password to `admin` |
+    | `-e MONGO_INITDB_DATABASE=inmobiliaria_db` | Creates the initial database |
+    | `-v mongo_data:/data/db` | Persists data across container restarts |
+    | `mongo:7.0` | Uses MongoDB version 7.0 |
+  </Tab>
+  <Tab title="Native install">
+    Follow the official MongoDB 7.0 installation guide for your OS at [mongodb.com/docs/manual/installation](https://www.mongodb.com/docs/manual/installation/).
+
+    After installing natively, create the `admin` user with the password `admin` and the `inmobiliaria_db` database to match the default connection string used by all services.
+  </Tab>
+</Tabs>
+
+---
+
+### MailHog
+
+MailHog is a local SMTP server used for email testing in development. The notification service sends emails here instead of a real mail provider.
+
+<Tabs>
+  <Tab title="Docker (recommended)">
+    ```bash
+    docker run --name mailhog -d -p 1025:1025 -p 8025:8025 mailhog/mailhog
+    ```
+
+    | Port | Purpose |
+    |------|---------|
+    | `1025` | SMTP — services send emails here |
+    | `8025` | Web UI — view captured emails at [http://localhost:8025](http://localhost:8025) |
+  </Tab>
+  <Tab title="Native binary">
+    Download the MailHog binary for your OS from the [MailHog releases page](https://github.com/mailhog/MailHog/releases).
+
+    Run the binary directly — it listens on ports 1025 (SMTP) and 8025 (web UI) by default with no configuration needed.
+  </Tab>
+</Tabs>
+
+---
+
+### Python 3.12+
+
+Python is required for the database seed script and the optional GUI launcher.
+
+<CodeGroup>
+
+```bash linux / macOS
+python3 --version
+# Expected: Python 3.12.x or higher
+```
+
+```cmd windows cmd
+python --version
+```
+
+</CodeGroup>
+
+Download from [python.org/downloads](https://www.python.org/downloads/).
+
+Install the required pip packages before running the seed script:
+
+<CodeGroup>
+
+```bash linux / macOS
+pip install pymongo bcrypt
+```
+
+```cmd windows cmd
+pip install pymongo bcrypt
+```
+
+</CodeGroup>
+
+<Note>
+  The seed script (`Utils/MongoDB Semilla.py`) uses `pymongo` to write data and `bcrypt` to hash passwords. Both packages must be installed before running it.
+</Note>
+
+---
+
+## Startup order
+
+<Warning>
+  **Service-registry must start first.** All other services register themselves with the Eureka discovery server at startup. If service-registry is not running when another service starts, that service will fail to register and may not be routable through the API gateway.
+
+  The required startup order is:
+  1. `service-registry`
+  2. `api-gateway`
+  3. All remaining services (order among them is flexible)
+</Warning>
+
+---
+
+## Summary checklist
+
+| Tool | Minimum version | Purpose |
+|------|----------------|---------|
+| Java (Temurin) | 21 | Run all 8 Spring Boot services |
+| Apache Maven | 3.8 | Build and run services |
+| MongoDB | 7.0 | Shared database for all services |
+| MailHog | any | Local SMTP for email testing |
+| Python | 3.12 | Seed script and service launcher |
+| pip: pymongo | latest | MongoDB client for seed script |
+| pip: bcrypt | latest | Password hashing in seed script |

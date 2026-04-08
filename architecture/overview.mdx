@@ -1,0 +1,164 @@
+---
+title: "Architecture Overview"
+description: "High-level description of the Droca Inmob Spring Cloud microservices system, including service topology, JWT flow, and infrastructure dependencies."
+keywords: ["architecture", "microservices", "spring cloud", "api gateway", "eureka", "jwt"]
+---
+
+Droca Inmob Backend is a **Spring Cloud microservices** system built on **Java 21** and **Spring Boot 3.x**. All client traffic flows through a single API Gateway which validates JWT tokens and routes requests to downstream services discovered via a Eureka service registry. Services communicate with each other using **OpenFeign** clients over load-balanced `lb://` URIs.
+
+## Service topology
+
+```
+                        ┌──────────────────────────────────────────────┐
+                        │              External Clients                │
+                        └──────────────────┬───────────────────────────┘
+                                           │ HTTP :8080
+                        ┌──────────────────▼───────────────────────────┐
+                        │              API Gateway                     │
+                        │    Spring Cloud Gateway  (port 8080)         │
+                        │  • JWT validation (AuthenticationFilter)     │
+                        │  • Injects X-Auth-User-Id / X-Auth-Roles     │
+                        │  • X-Service-Name bypasses auth for Feign    │
+                        └───────────┬───────────────────────────────────┘
+                                    │ Eureka lb:// routing
+          ┌─────────────────────────┼──────────────────────────────┐
+          │                         │                              │
+   ┌──────▼──────┐         ┌────────▼──────┐            ┌─────────▼──────┐
+   │  identity-  │         │ access-control│            │ notification-  │
+   │  service    │◄────────│   service     │            │   service      │
+   │  :8081      │         │   :8082       │            │   :8083        │
+   └──────┬──────┘         └───────────────┘            └────────────────┘
+          │ Feign                  ▲
+          │                       │ Feign (validate roles)
+   ┌──────▼──────┐         ┌──────┴──────┐         ┌───────────────────┐
+   │  user-      │         │  property-  │         │ visit-calendar-   │
+   │  service    │         │  service    │         │    service        │
+   │  :8084      │         │  :8085      │         │   :8086           │
+   └─────────────┘         └─────────────┘         └───────────────────┘
+          ▲                       ▲                          │
+          └───────────────────────┴──────────────────────────┘
+                        All services register with
+                  ┌─────────────────────────────────┐
+                  │   service-registry (Eureka)      │
+                  │          :8761                   │
+                  └─────────────────────────────────┘
+```
+
+## Services at a glance
+
+| Service | Port | Purpose |
+|---|---|---|
+| `service-registry` | 8761 | Eureka server — service discovery for all other services |
+| `api-gateway` | 8080 | Reverse proxy — single entry point, JWT validation, routing |
+| `identity-service` | 8081 | Authentication, JWT generation, user credentials |
+| `access-control-service` | 8082 | Roles and granular permission catalog (Caffeine cache) |
+| `notification-service` | 8083 | Email delivery via JavaMail, log to MongoDB |
+| `user-service` | 8084 | Polymorphic person profiles (Admin, Employee, Owner, Client) |
+| `property-service` | 8085 | Property CRUD, MinIO image/document storage |
+| `visit-calendar-service` | 8086 | Visit scheduling, conflict detection, reassignments |
+| MailHog UI | 8025 | Development email inbox (not a microservice) |
+
+## JWT authentication flow
+
+<Steps>
+  <Step title="Client sends request">
+    The client attaches an `Authorization: Bearer <token>` header to every request and sends it to the API Gateway on port 8080.
+  </Step>
+  <Step title="Gateway validates token">
+    `AuthenticationFilter` calls `JwtUtil.validateToken()` using an HMAC-SHA256 shared secret. If the token is missing or invalid the gateway returns `401 Unauthorized` immediately without forwarding the request.
+  </Step>
+  <Step title="Gateway extracts claims and injects headers">
+    On success the filter reads the JWT claims and mutates the upstream request:
+
+    ```java
+    exchange.getRequest().mutate()
+        .header("X-Auth-User-Id", claims.getSubject())   // user's MongoDB _id
+        .header("X-Auth-Roles",   rolesString)           // e.g. "ADMIN,AGENT"
+        .build();
+    ```
+
+    These headers are then available to every downstream service. No service needs to decode the JWT itself.
+  </Step>
+  <Step title="Downstream service reads context">
+    Each service has a `UserContextFilter` that reads `X-Auth-User-Id` and `X-Auth-Roles` from the forwarded headers and builds a thread-local security context for request-scoped authorization decisions.
+  </Step>
+</Steps>
+
+## Public (unauthenticated) endpoints
+
+The following paths bypass JWT validation in the gateway:
+
+```text
+POST  /auth/login
+POST  /auth/logout
+POST  /auth/refresh
+POST  /auth/forgot-password
+POST  /auth/reset-password
+```
+
+## Intra-service communication
+
+Services call each other using **Spring Cloud OpenFeign** clients with Eureka load-balanced URIs (`lb://SERVICE-NAME`). For example, `identity-service` calls `user-service` like this:
+
+```java
+@FeignClient(name = "user-service")
+public interface UserServiceClient {
+    @PostMapping("/persons")
+    Map<String, Object> createPerson(@RequestBody CreatePersonRequest request);
+}
+```
+
+Because intra-service requests also pass through the gateway, a special bypass header is used so the gateway skips JWT validation:
+
+```http
+X-Service-Name: <calling-service-name>
+```
+
+The `AuthenticationFilter` short-circuits immediately when this header is present:
+
+```java
+String serviceName = exchange.getRequest().getHeaders().getFirst("X-Service-Name");
+if (serviceName != null && !serviceName.isEmpty()) {
+    return chain.filter(exchange);  // bypass auth
+}
+```
+
+## Infrastructure dependencies
+
+<CardGroup cols={3}>
+  <Card title="MongoDB" icon="database">
+    Single database `inmobiliaria_db` shared by all services. Each service owns its own collections and never queries another service's collections directly (except `identity-service`, which reads the `roles` collection via the native driver to avoid a Feign call on the authentication hot path).
+  </Card>
+  <Card title="MinIO" icon="box">
+    S3-compatible object store used by `property-service` for property images (bucket: `properties`) and legal documents (bucket: `documents`). The service generates pre-signed upload URLs and confirms uploads via a two-step flow.
+  </Card>
+  <Card title="MailHog" icon="mail">
+    SMTP trap used in development. `notification-service` sends mail to `localhost:1025`; the MailHog web UI at `http://localhost:8025` lets developers inspect sent messages without a real mail server.
+  </Card>
+</CardGroup>
+
+<Note>
+  All services must be started **after** `service-registry`. The gateway should be started second. All remaining services can be started in any order once Eureka is healthy.
+</Note>
+
+## Startup order
+
+```bash
+# 1. Service Registry (Eureka must be up first)
+cd service-registry && mvn spring-boot:run
+
+# 2. API Gateway
+cd api-gateway && mvn spring-boot:run
+
+# 3-8. Remaining services (any order)
+cd identity-service       && mvn spring-boot:run
+cd access-control-service && mvn spring-boot:run
+cd notification-service   && mvn spring-boot:run
+cd user-service           && mvn spring-boot:run
+cd property-service       && mvn spring-boot:run
+cd visit-calendar-service && mvn spring-boot:run
+```
+
+<Tip>
+  Use the automated launcher at `Utils/services-launcher/run.py` to start all services in the correct order from a single terminal.
+</Tip>

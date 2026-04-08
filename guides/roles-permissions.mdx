@@ -1,0 +1,242 @@
+---
+title: 'Roles & Permissions'
+description: 'Understand the RBAC model, manage roles and permissions via API, and assign roles to users.'
+keywords: ['RBAC', 'roles', 'permissions', 'access control', 'ADMIN', 'AGENT', 'scope']
+---
+
+## Role-based access control
+
+The platform uses role-based access control (RBAC). Every user is assigned one or more **roles**, and each role carries a list of **permissions**. When a request arrives at a service, Spring Security reads the roles from the JWT claims and enforces them via `@PreAuthorize` annotations.
+
+```
+JWT (roles claim)
+  → Spring Security @PreAuthorize
+    → hasRole('ADMIN') / hasRole('AGENT') / etc.
+      → Service method executes or 403 Forbidden returned
+```
+
+---
+
+## Built-in roles
+
+The following roles are seeded automatically by the database seed script.
+
+<CardGroup cols={2}>
+  <Card title="ADMIN" icon="shield">
+    Full system access. Can create any user, assign roles, manage all properties, access all documents, and delete records.
+  </Card>
+  <Card title="AGENT (EMPLOYEE)" icon="user-tie">
+    Can manage properties, create and assign clients, schedule visits, and view the team calendar.
+  </Card>
+  <Card title="OWNER" icon="house">
+    Can view their own properties and download associated documents.
+  </Card>
+  <Card title="INTERESTED_CLIENT" icon="magnifying-glass">
+    Can browse available properties, submit visit requests, and manage their favorites list.
+  </Card>
+</CardGroup>
+
+| Role code | MongoDB ID | Type |
+|---|---|---|
+| `ADMIN` | `rol_admin` | `SYSTEM` |
+| `AGENT` | `rol_agent` | `SYSTEM` |
+| `OWNER` | `rol_owner` | `SYSTEM` |
+| `INTERESTED_CLIENT` | `rol_interested_client` | `SYSTEM` |
+
+<Warning>
+System roles (`type: SYSTEM`) cannot be deleted. You can create additional custom roles with `type: CUSTOM` using `POST /roles`.
+</Warning>
+
+---
+
+## Permission structure
+
+Each permission entry has three fields:
+
+| Field | Description |
+|---|---|
+| `resource` | The resource being protected (e.g., `users`, `properties`, `auth`) |
+| `action` | The operation being performed (e.g., `create`, `read`, `update`, `delete`, `login`) |
+| `scope` | `ANY` — operate on all records; `OWN` — operate only on own records; `ASSIGNED` — operate on records assigned to the caller; `MATCHED` — operate based on matching criteria |
+
+**Example permission entries:**
+
+```json
+[
+  { "resource": "users",      "action": "create", "scope": "ANY" },
+  { "resource": "properties", "action": "create", "scope": "ANY" },
+  { "resource": "auth",       "action": "login",  "scope": "ANY" }
+]
+```
+
+A role with `scope: OWN` on `properties/read` means the user can only retrieve properties where they are the assigned agent or owner, not the entire catalog.
+
+---
+
+## Managing roles
+
+All role management endpoints require `ADMIN`.
+
+### List all roles
+
+```bash
+curl https://api.example.com/roles \
+  -H "Authorization: Bearer <token>"
+```
+
+```json
+[
+  {
+    "id": "rol_admin",
+    "code": "ADMIN",
+    "name": "Administrator",
+    "description": null,
+    "type": "SYSTEM",
+    "active": true,
+    "version": 1,
+    "permissions": [
+      { "resource": "auth",       "action": "login",  "scope": "ANY" },
+      { "resource": "users",      "action": "create", "scope": "ANY" },
+      { "resource": "properties", "action": "create", "scope": "ANY" }
+    ]
+  },
+  ...
+]
+```
+
+### Get a role by ID
+
+```bash
+curl https://api.example.com/roles/rol_agent \
+  -H "Authorization: Bearer <token>"
+```
+
+### Create a custom role
+
+```bash
+curl -X POST https://api.example.com/roles \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "code": "SUPERVISOR",
+    "name": "Sales Supervisor",
+    "description": "Can view all agents and their assigned properties",
+    "permissions": [
+      { "resource": "properties", "action": "read",   "scope": "ANY" },
+      { "resource": "users",      "action": "read",   "scope": "ANY" },
+      { "resource": "persons",    "action": "read",   "scope": "ANY" }
+    ]
+  }'
+```
+
+**Required fields:** `code` (unique), `name` (unique), `description`, `permissions` (at least one entry).
+
+Response (`201 Created`):
+
+```json
+{
+  "id": "rol_uuid_abc",
+  "code": "SUPERVISOR",
+  "name": "Sales Supervisor",
+  "type": "CUSTOM",
+  "active": true,
+  "version": 1,
+  "permissions": [...]
+}
+```
+
+### Update a role
+
+Use `PATCH /roles/{id}` to change the name, description, or permission list.
+
+```bash
+curl -X PATCH https://api.example.com/roles/rol_uuid_abc \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "name": "Regional Supervisor",
+    "description": "Supervises regional agents",
+    "permissions": [
+      { "resource": "properties", "action": "read",   "scope": "ANY" },
+      { "resource": "users",      "action": "read",   "scope": "ANY" },
+      { "resource": "persons",    "action": "read",   "scope": "ANY" },
+      { "resource": "visits",     "action": "read",   "scope": "ANY" }
+    ]
+  }'
+```
+
+### List the permissions catalog
+
+Returns all available permissions defined in the system. Use this to discover valid `resource` and `action` values when building a custom role.
+
+```bash
+curl https://api.example.com/permissions \
+  -H "Authorization: Bearer <token>"
+```
+
+```json
+[
+  { "id": "perm_auth_login",   "resource": "auth",       "action": "login",  "scope": "ANY", "description": "Login",         "active": true },
+  { "id": "perm_users_create", "resource": "users",      "action": "create", "scope": "ANY", "description": "Create users",  "active": true },
+  { "id": "perm_props_create", "resource": "properties", "action": "create", "scope": "ANY", "description": "Create props",  "active": true }
+]
+```
+
+### Validate role IDs
+
+A lightweight check that all provided role IDs exist — useful for form validation before creating users.
+
+```bash
+curl "https://api.example.com/roles/validate?ids=rol_admin,rol_agent" \
+  -H "Authorization: Bearer <token>"
+```
+
+Returns `true` if all IDs are valid, `false` otherwise.
+
+---
+
+## Assigning roles to users
+
+Requires `ADMIN`. Roles take effect on the user's **next login** — the current JWT is not invalidated, but any new token issued after login will reflect the updated role set.
+
+```bash
+curl -X PUT https://api.example.com/users/usr_test_agent_1/role \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "roleIds": ["rol_agent", "rol_uuid_abc"]
+  }'
+```
+
+Response is the updated `UserResponse` with the new `primaryRoleIds`:
+
+```json
+{
+  "id": "usr_test_agent_1",
+  "firstName": "John",
+  "lastName": "Doe",
+  "email": "agent1@user",
+  "userType": "EMPLOYEE",
+  "status": "ACTIVE",
+  "primaryRoleIds": ["rol_agent", "rol_uuid_abc"]
+}
+```
+
+<Note>
+Roles are stored as IDs (`primaryRoleIds`) in the identity service and mirrored as IDs (`roleIds`) in the person profile. Both are updated when you call `PUT /users/{id}/role`.
+</Note>
+
+---
+
+## How enforcement works
+
+When a request enters any microservice:
+
+1. The API Gateway validates the JWT and injects `X-Auth-User-Id`, `X-Auth-User-Roles`, and related headers.
+2. Each service has a `UserContextFilter` that reads these headers and populates the `SecurityContext`.
+3. Spring Security evaluates `@PreAuthorize` expressions such as `hasRole('ADMIN')` or `hasRole('AGENT')` against the populated context.
+4. For property-level access, the `PropertyPermissionInterceptor` applies scope rules — for example, an agent with scope `ASSIGNED` can only act on properties where `assignedAgentId` matches their own user ID.
+
+<Tip>
+When building a new integration, always authenticate first via `POST /auth/login` to obtain a JWT, then pass it as `Authorization: Bearer <token>` on every subsequent request.
+</Tip>

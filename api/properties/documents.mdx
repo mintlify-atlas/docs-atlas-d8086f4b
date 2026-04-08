@@ -1,0 +1,439 @@
+---
+title: 'Property documents'
+description: 'Upload and manage property documents — contracts, deeds, ID documents — stored in MinIO with role-based access control.'
+---
+
+Property documents (contracts, exclusivity agreements, deeds, ID documents, etc.) are stored in MinIO under the `documents` bucket. Like images, documents use a two-step presigned URL upload flow to avoid routing large files through the API server.
+
+Documents support access control policies: each document can restrict visibility to specific roles (for example, only `ADMIN` and `AGENT` can read an exclusivity contract, while `OWNER` cannot).
+
+<Note>
+  Document endpoints are under `/documents`, not `/properties/{id}/documents`. The property association is passed in the request body or as a path parameter.
+</Note>
+
+## Endpoints
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `POST` | `/documents/upload-url` | AGENT, ADMIN | Step 1 — get a presigned upload URL |
+| `PUT` | `{uploadUrl}` | — | Step 2 — upload directly to MinIO |
+| `POST` | `/documents/confirm` | AGENT, ADMIN | Step 3 — confirm upload and register document |
+| `GET` | `/documents/property/{propertyId}` | AGENT, ADMIN, OWNER | List all documents for a property |
+| `GET` | `/documents/{documentId}` | AGENT, ADMIN, OWNER | Get a single document |
+| `PATCH` | `/documents/{documentId}/permissions` | ADMIN | Update access policy |
+| `POST` | `/documents/{documentId}/refresh-url` | AGENT, ADMIN, OWNER | Refresh an expired download URL |
+| `DELETE` | `/documents/{documentId}` | ADMIN | Delete a document |
+
+---
+
+## Upload flow
+
+<Steps>
+  <Step title="Request a presigned upload URL">
+    Call `POST /documents/upload-url` with the property ID, document type, file name, MIME type, and file size. The API validates the request and returns a presigned `PUT` URL pointing directly to MinIO, along with an `objectKey` you will need in step 3.
+  </Step>
+  <Step title="Upload the file directly to MinIO">
+    Send an HTTP `PUT` request to the `uploadUrl` from step 1. Set the `Content-Type` header to the MIME type you declared in step 1 and include the raw file bytes as the request body.
+
+    This request goes **directly to MinIO** — not through the API gateway.
+  </Step>
+  <Step title="Confirm the upload">
+    Call `POST /documents/confirm` with the `objectKey` from step 1, the property ID, document type, and the desired `accessPolicy`. The API registers the document in the database and returns the document metadata, including a temporary presigned download URL.
+  </Step>
+</Steps>
+
+---
+
+## POST /documents/upload-url
+
+Request a presigned URL for uploading a document to MinIO.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Request body
+
+<ParamField body="propertyId" type="string" required>
+  The MongoDB `_id` of the property this document belongs to.
+</ParamField>
+
+<ParamField body="documentType" type="string" required>
+  Category of the document. Common values: `CONTRATO`, `ESCRITURA`, `EXCLUSIVITY_CONTRACT`, `ID_DOCUMENT`. The API accepts any non-empty string.
+</ParamField>
+
+<ParamField body="fileName" type="string" required>
+  The original file name, including extension (e.g., `contract.pdf`).
+</ParamField>
+
+<ParamField body="mimeType" type="string" required>
+  MIME type of the file (e.g., `application/pdf`, `image/jpeg`). You must use this exact value as the `Content-Type` header when uploading in step 2.
+</ParamField>
+
+<ParamField body="fileSize" type="number" required>
+  File size in bytes. Must be a positive value.
+</ParamField>
+
+### Response
+
+<ResponseField name="uploadUrl" type="string">
+  Presigned `PUT` URL for direct upload to MinIO. Valid for 15 minutes.
+</ResponseField>
+
+<ResponseField name="objectKey" type="string">
+  The MinIO object key assigned to this file. Save this value — you need it for the confirm step.
+</ResponseField>
+
+<ResponseField name="expiresIn" type="string">
+  URL expiry time in seconds. Always `"900"` (15 minutes).
+</ResponseField>
+
+---
+
+## PUT {uploadUrl}
+
+Upload the document file directly to MinIO using the presigned URL from step 1.
+
+<Warning>
+  This request goes **directly to MinIO**, not through the API. Do not include your JWT in this request.
+</Warning>
+
+### Headers
+
+<ParamField header="Content-Type" type="string" required>
+  Must match the `mimeType` declared in step 1 (e.g., `application/pdf`).
+</ParamField>
+
+### Request body
+
+The raw binary file content.
+
+---
+
+## POST /documents/confirm
+
+Register a successfully uploaded document in the database.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Request body
+
+<ParamField body="propertyId" type="string" required>
+  The MongoDB `_id` of the associated property.
+</ParamField>
+
+<ParamField body="objectKey" type="string" required>
+  The MinIO object key returned by the upload-url step.
+</ParamField>
+
+<ParamField body="documentType" type="string">
+  Category of the document (e.g., `CONTRATO`, `ESCRITURA`).
+</ParamField>
+
+<ParamField body="fileName" type="string">
+  The original file name.
+</ParamField>
+
+<ParamField body="fileSize" type="number">
+  File size in bytes.
+</ParamField>
+
+<ParamField body="mimeType" type="string">
+  MIME type of the uploaded file.
+</ParamField>
+
+<ParamField body="accessPolicy" type="string[]">
+  Roles allowed to access this document. Pass an array of role strings such as `["ADMIN", "AGENT"]`. If omitted, the property's default access policy applies.
+
+  <Tip>
+    Use access policies to restrict sensitive documents — for example, an exclusivity contract might be accessible only to `ADMIN`, while general property photos are accessible to `AGENT` and `OWNER`.
+  </Tip>
+</ParamField>
+
+### Response
+
+Returns a [document object](#document-object).
+
+---
+
+## GET /documents/property/{propertyId}
+
+List all documents associated with a property. Each document includes a fresh temporary presigned download URL.
+
+<Info>
+  Requires `AGENT`, `ADMIN`, or `OWNER` role. Results are filtered by the caller's role against each document's `accessPolicy`.
+</Info>
+
+### Path parameters
+
+<ParamField path="propertyId" type="string" required>
+  The MongoDB `_id` of the property.
+</ParamField>
+
+### Response
+
+Array of [document objects](#document-object).
+
+---
+
+## GET /documents/{documentId}
+
+Retrieve a single document by ID, including a fresh temporary download URL.
+
+<Info>
+  Requires `AGENT`, `ADMIN`, or `OWNER` role. Access is checked against the document's `accessPolicy`.
+</Info>
+
+### Path parameters
+
+<ParamField path="documentId" type="string" required>
+  The document identifier.
+</ParamField>
+
+### Response
+
+Returns a [document object](#document-object).
+
+---
+
+## PATCH /documents/{documentId}/permissions
+
+Update the access policy of an existing document.
+
+<Info>
+  Requires `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="documentId" type="string" required>
+  The document identifier.
+</ParamField>
+
+### Request body
+
+<ParamField body="accessPolicy" type="string[]" required>
+  The new list of roles that can access this document (e.g., `["ADMIN", "AGENT", "OWNER"]`).
+</ParamField>
+
+### Response
+
+Returns the updated [document object](#document-object).
+
+---
+
+## POST /documents/{documentId}/refresh-url
+
+Generate a new temporary presigned download URL for a document. Use this when the previous URL has expired.
+
+<Info>
+  Requires `AGENT`, `ADMIN`, or `OWNER` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="documentId" type="string" required>
+  The document identifier.
+</ParamField>
+
+### Response
+
+<ResponseField name="temporaryDownloadUrl" type="string">
+  New presigned URL for downloading the document. Valid for 15 minutes.
+</ResponseField>
+
+<ResponseField name="expiresInSeconds" type="string">
+  URL validity in seconds (`"900"`).
+</ResponseField>
+
+---
+
+## DELETE /documents/{documentId}
+
+Permanently delete a document. The object is removed from MinIO and the metadata is deleted from the database.
+
+<Warning>
+  This action is permanent and cannot be undone. Requires `ADMIN` role.
+</Warning>
+
+### Path parameters
+
+<ParamField path="documentId" type="string" required>
+  The document identifier.
+</ParamField>
+
+### Response
+
+`204 No Content` on success.
+
+---
+
+## Document object
+
+<ResponseField name="id" type="string">
+  Document identifier.
+</ResponseField>
+
+<ResponseField name="documentType" type="string">
+  Category of the document (e.g., `CONTRATO`, `ESCRITURA`, `EXCLUSIVITY_CONTRACT`).
+</ResponseField>
+
+<ResponseField name="originalFileName" type="string">
+  The original file name.
+</ResponseField>
+
+<ResponseField name="objectKey" type="string">
+  MinIO object key.
+</ResponseField>
+
+<ResponseField name="publicUrl" type="string">
+  Permanent reference URL for the object in MinIO (for internal use).
+</ResponseField>
+
+<ResponseField name="fileSize" type="number">
+  File size in bytes.
+</ResponseField>
+
+<ResponseField name="mimeType" type="string">
+  MIME type of the file.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Document lifecycle status: `PENDING`, `ACTIVE`, `EXPIRED`, or `REJECTED`.
+</ResponseField>
+
+<ResponseField name="accessPolicy" type="string[]">
+  Roles allowed to access this document.
+</ResponseField>
+
+<ResponseField name="uploadedAt" type="string">
+  ISO 8601 timestamp of when the document was uploaded.
+</ResponseField>
+
+<ResponseField name="uploadedBy" type="string">
+  User ID of the agent who uploaded the document.
+</ResponseField>
+
+<ResponseField name="uploadedByName" type="string">
+  Full name of the agent who uploaded the document.
+</ResponseField>
+
+<ResponseField name="validUntil" type="string">
+  ISO 8601 expiry date for time-limited documents (e.g., contracts with a fixed term). Null if not applicable.
+</ResponseField>
+
+<ResponseField name="temporaryDownloadUrl" type="string">
+  Presigned URL for downloading the document. Valid for 15 minutes.
+</ResponseField>
+
+<ResponseField name="expiresInSeconds" type="integer">
+  Remaining validity of the `temporaryDownloadUrl` in seconds.
+</ResponseField>
+
+---
+
+## Examples
+
+<RequestExample>
+
+```bash Step 1 — request upload URL
+curl --request POST \
+  --url https://api.example.com/documents/upload-url \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "propertyId": "prop_venta_001",
+    "documentType": "EXCLUSIVITY_CONTRACT",
+    "fileName": "contrato-exclusividad.pdf",
+    "mimeType": "application/pdf",
+    "fileSize": 524288
+  }'
+```
+
+```bash Step 2 — upload directly to MinIO
+curl --request PUT \
+  --url 'https://minio.example.com/documents/prop_venta_001/contrato-exclusividad.pdf?X-Amz-Signature=...' \
+  --header 'Content-Type: application/pdf' \
+  --data-binary '@/path/to/contrato-exclusividad.pdf'
+```
+
+```bash Step 3 — confirm upload
+curl --request POST \
+  --url https://api.example.com/documents/confirm \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "propertyId": "prop_venta_001",
+    "objectKey": "prop_venta_001/contrato-exclusividad.pdf",
+    "documentType": "EXCLUSIVITY_CONTRACT",
+    "fileName": "contrato-exclusividad.pdf",
+    "fileSize": 524288,
+    "mimeType": "application/pdf",
+    "accessPolicy": ["ADMIN", "AGENT"]
+  }'
+```
+
+```bash List documents for a property
+curl --request GET \
+  --url https://api.example.com/documents/property/prop_venta_001 \
+  --header 'Authorization: Bearer <token>'
+```
+
+```bash Refresh an expired download URL
+curl --request POST \
+  --url https://api.example.com/documents/doc_abc123/refresh-url \
+  --header 'Authorization: Bearer <token>'
+```
+
+```bash Update access policy
+curl --request PATCH \
+  --url https://api.example.com/documents/doc_abc123/permissions \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "accessPolicy": ["ADMIN", "AGENT", "OWNER"]
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json Step 1 — upload URL response
+{
+  "uploadUrl": "https://minio.example.com/documents/prop_venta_001/contrato-exclusividad.pdf?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=...",
+  "objectKey": "prop_venta_001/contrato-exclusividad.pdf",
+  "expiresIn": "900"
+}
+```
+
+```json Step 3 — confirm response
+{
+  "id": "doc_abc123",
+  "documentType": "EXCLUSIVITY_CONTRACT",
+  "originalFileName": "contrato-exclusividad.pdf",
+  "objectKey": "prop_venta_001/contrato-exclusividad.pdf",
+  "publicUrl": "https://minio.example.com/documents/prop_venta_001/contrato-exclusividad.pdf",
+  "fileSize": 524288,
+  "mimeType": "application/pdf",
+  "status": "ACTIVE",
+  "accessPolicy": ["ADMIN", "AGENT"],
+  "uploadedAt": "2025-01-15T11:00:00Z",
+  "uploadedBy": "usr_test_agent_1",
+  "uploadedByName": "John Doe",
+  "validUntil": null,
+  "temporaryDownloadUrl": "https://minio.example.com/documents/prop_venta_001/contrato-exclusividad.pdf?X-Amz-Expires=900&X-Amz-Signature=...",
+  "expiresInSeconds": 900
+}
+```
+
+```json POST /{documentId}/refresh-url response
+{
+  "temporaryDownloadUrl": "https://minio.example.com/documents/prop_venta_001/contrato-exclusividad.pdf?X-Amz-Expires=900&X-Amz-Signature=...",
+  "expiresInSeconds": "900"
+}
+```
+
+</ResponseExample>

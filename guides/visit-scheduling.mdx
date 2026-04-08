@@ -1,0 +1,402 @@
+---
+title: 'Visit Scheduling'
+description: 'Schedule property visits directly as an agent, handle client visit requests, manage reassignments, and query the shared team calendar.'
+keywords: ['visits', 'calendar', 'visit requests', 'reassignment', 'scheduling', 'conflict']
+---
+
+## Two scheduling flows
+
+<Tabs>
+  <Tab title="Agent schedules directly">
+    An agent creates a visit event immediately. Use this when the time is already agreed upon.
+
+    ```
+    POST /api/visits
+    → Calendar event created with status SCHEDULED
+    → Appears in team calendar instantly
+    ```
+  </Tab>
+  <Tab title="Client submits a request">
+    A client proposes one or two preferred times. The agent reviews and accepts or rejects.
+
+    ```
+    POST /api/visit-requests    ← client submits
+    PATCH /{id}/accept           ← agent accepts → calendar event created automatically
+    PATCH /{id}/reject           ← agent rejects
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## Calendar queries
+
+### View the team calendar
+
+Returns all calendar events in a date range, with optional filters. The `X-Agent-Id` header is used to mark events that belong to the requesting agent (`ownEvent: true`) for visual differentiation in the UI.
+
+```bash
+curl "https://api.example.com/api/calendar?from=2024-03-15T00:00:00&to=2024-03-21T23:59:59" \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: usr_test_agent_1"
+```
+
+**Filter by agent:**
+
+```bash
+curl "https://api.example.com/api/calendar?from=2024-03-15T00:00:00&to=2024-03-21T23:59:59&agentId=usr_test_agent_1" \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: usr_test_agent_1"
+```
+
+**Filter by property:**
+
+```bash
+curl "https://api.example.com/api/calendar?from=2024-03-15T00:00:00&to=2024-03-21T23:59:59&propertyId=prop_venta_001" \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: usr_test_agent_1"
+```
+
+Response:
+
+```json
+{
+  "success": true,
+  "message": "Calendario obtenido correctamente",
+  "data": {
+    "events": [
+      {
+        "id": "evt_001",
+        "propertyId": "prop_venta_001",
+        "propertyName": "Casa de Lujo Zona Sur",
+        "agentId": "usr_test_agent_1",
+        "agentName": "John Doe",
+        "startTime": "2024-03-16T10:00:00",
+        "endTime": "2024-03-16T11:00:00",
+        "type": "VISIT",
+        "status": "SCHEDULED",
+        "ownEvent": true
+      }
+    ],
+    "from": "2024-03-15T00:00:00",
+    "to": "2024-03-21T23:59:59",
+    "totalEvents": 1,
+    "myEvents": 1
+  }
+}
+```
+
+### Agent's daily agenda
+
+Returns all events for a specific agent on a given day.
+
+```bash
+curl "https://api.example.com/api/visits/agenda?agentId=usr_test_agent_1&day=2024-03-16T00:00:00" \
+  -H "Authorization: Bearer <token>"
+```
+
+### Check for conflicts before scheduling
+
+Use this before creating a visit to give users immediate feedback without creating the event.
+
+```bash
+curl "https://api.example.com/api/visits/conflict-check?propertyId=prop_venta_001&startTime=2024-03-16T10:00:00&endTime=2024-03-16T11:00:00" \
+  -H "Authorization: Bearer <token>"
+```
+
+```json
+{
+  "success": true,
+  "message": "Conflicto detectado",
+  "data": {
+    "hasConflict": true,
+    "message": "The property already has a visit scheduled at this time.",
+    "conflictingEvents": [...],
+    "suggestedStartTime": "2024-03-16T11:00:00",
+    "suggestedEndTime": "2024-03-16T12:00:00"
+  }
+}
+```
+
+When `hasConflict` is `false`, the slot is free and you can proceed to create the visit.
+
+---
+
+## Scheduling a visit directly
+
+Requires `AGENT`. All datetime values must be ISO 8601 format.
+
+<Steps>
+  <Step title="(Optional) Pre-check for conflicts">
+    Call `GET /api/visits/conflict-check` with the desired `propertyId`, `startTime`, and `endTime` before submitting the form.
+  </Step>
+
+  <Step title="Create the visit">
+
+    ```bash
+    curl -X POST https://api.example.com/api/visits \
+      -H "Authorization: Bearer <token>" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "propertyId": "prop_venta_001",
+        "propertyName": "Casa de Lujo Zona Sur",
+        "propertyAddress": "Av. Principal 123",
+        "agentId": "usr_test_agent_1",
+        "agentName": "John Doe",
+        "startTime": "2024-03-16T10:00:00",
+        "endTime": "2024-03-16T11:00:00",
+        "notes": "Client requested ground-floor access"
+      }'
+    ```
+
+    A `409 Conflict` response is returned automatically if the property already has an overlapping visit.
+  </Step>
+
+  <Step title="Verify the event">
+    The `201 Created` response contains the full `CalendarEventResponse`:
+
+    ```json
+    {
+      "success": true,
+      "message": "Visita programada exitosamente",
+      "data": {
+        "id": "evt_uuid_001",
+        "propertyId": "prop_venta_001",
+        "propertyName": "Casa de Lujo Zona Sur",
+        "agentId": "usr_test_agent_1",
+        "agentName": "John Doe",
+        "startTime": "2024-03-16T10:00:00",
+        "endTime": "2024-03-16T11:00:00",
+        "type": "VISIT",
+        "status": "SCHEDULED",
+        "notes": "Client requested ground-floor access",
+        "ownEvent": false
+      }
+    }
+    ```
+  </Step>
+</Steps>
+
+### Get visit details
+
+```bash
+curl https://api.example.com/api/visits/evt_uuid_001 \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: usr_test_agent_1"
+```
+
+### Cancel a visit
+
+Only the agent who owns the event can cancel it. Pass the agent's ID in `X-Agent-Id`.
+
+```bash
+curl -X PATCH https://api.example.com/api/visits/evt_uuid_001/cancel \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: usr_test_agent_1"
+```
+
+---
+
+## Managing visit requests
+
+### Client submits a request
+
+The client provides a preferred datetime and optionally an alternative. The agent responsible for the property is notified automatically.
+
+```bash
+curl -X POST https://api.example.com/api/visit-requests \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "propertyId": "prop_anti_003",
+    "propertyName": "Local Comercial Av. Principal",
+    "agentId": "usr_test_agent_2",
+    "agentName": "Jane Smith",
+    "clientId": "usr_test_client_1",
+    "clientName": "Boo Client",
+    "clientEmail": "client1@user",
+    "clientPhone": "+591 70055555",
+    "preferredDateTime": "2024-03-18T14:00:00",
+    "alternativeDateTime": "2024-03-19T10:00:00",
+    "message": "I would like to see the ground floor commercial space."
+  }'
+```
+
+Response:
+
+```json
+{
+  "success": true,
+  "message": "Solicitud de visita enviada correctamente. El agente responsable ha sido notificado.",
+  "data": {
+    "id": "req_uuid_001",
+    "propertyId": "prop_anti_003",
+    "status": "PENDING",
+    "notificationSent": true,
+    ...
+  }
+}
+```
+
+### Agent views pending requests
+
+```bash
+curl https://api.example.com/api/visit-requests/agent/usr_test_agent_2 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Client views their own requests
+
+```bash
+curl https://api.example.com/api/visit-requests/client/usr_test_client_1 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Count visits for a property
+
+Useful for showing visit interest metrics on a property detail page.
+
+```bash
+curl https://api.example.com/api/visit-requests/count/property/prop_anti_003 \
+  -H "Authorization: Bearer <token>"
+```
+
+```json
+{
+  "success": true,
+  "data": 4
+}
+```
+
+### Agent accepts a request
+
+Accepting automatically creates a `CalendarEvent` and returns the updated request with the linked `calendarEventId`.
+
+```bash
+curl -X PATCH https://api.example.com/api/visit-requests/req_uuid_001/accept \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: usr_test_agent_2"
+```
+
+```json
+{
+  "success": true,
+  "message": "Solicitud aceptada. La visita fue añadida al calendario.",
+  "data": {
+    "id": "req_uuid_001",
+    "status": "ACCEPTED",
+    "calendarEventId": "evt_uuid_002",
+    ...
+  }
+}
+```
+
+### Agent rejects a request
+
+```bash
+curl -X PATCH https://api.example.com/api/visit-requests/req_uuid_001/reject \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Agent-Id: usr_test_agent_2"
+```
+
+---
+
+## Visit reassignment
+
+When an agent cannot attend a scheduled visit, they can request that another agent takes over.
+
+<Note>
+Reassignment endpoints use the `X-User-Id` header (not `X-Agent-Id`) to identify the authenticated agent.
+</Note>
+
+### Request a reassignment
+
+```bash
+curl -X POST https://api.example.com/api/visits/evt_uuid_001/reassignment \
+  -H "Authorization: Bearer <token>" \
+  -H "X-User-Id: usr_test_agent_1" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "destinationAgentId": "usr_test_agent_2",
+    "reason": "Medical appointment conflict on the same day"
+  }'
+```
+
+Response (`201 Created`):
+
+```json
+{
+  "id": "reassign_uuid_001",
+  "visitId": "evt_uuid_001",
+  "requestingAgentId": "usr_test_agent_1",
+  "destinationAgentId": "usr_test_agent_2",
+  "reason": "Medical appointment conflict on the same day",
+  "status": "PENDING"
+}
+```
+
+### Target agent views incoming reassignment requests
+
+```bash
+curl https://api.example.com/api/reassignments/received \
+  -H "Authorization: Bearer <token>" \
+  -H "X-User-Id: usr_test_agent_2"
+```
+
+### Check pending count (for notification badge)
+
+```bash
+curl https://api.example.com/api/reassignments/pending/count \
+  -H "Authorization: Bearer <token>" \
+  -H "X-User-Id: usr_test_agent_2"
+```
+
+```json
+{"pendientes": 3}
+```
+
+### Accept or reject a reassignment
+
+Send `decision` as `ACEPTADA` to accept or `RECHAZADA` to reject. An optional `comment` can be included.
+
+<CodeGroup>
+
+```bash Accept
+curl -X PUT https://api.example.com/api/reassignments/reassign_uuid_001/reply \
+  -H "Authorization: Bearer <token>" \
+  -H "X-User-Id: usr_test_agent_2" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "decision": "ACEPTADA",
+    "comment": "Happy to cover this visit."
+  }'
+```
+
+```bash Reject
+curl -X PUT https://api.example.com/api/reassignments/reassign_uuid_001/reply \
+  -H "Authorization: Bearer <token>" \
+  -H "X-User-Id: usr_test_agent_2" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "decision": "RECHAZADA",
+    "comment": "I also have a conflict at that time."
+  }'
+```
+
+</CodeGroup>
+
+When accepted, the calendar event is transferred to the destination agent.
+
+---
+
+## DateTime format
+
+All datetime values use ISO 8601 without timezone offset (local time assumed by the service):
+
+```
+2024-03-15T10:00:00
+```
+
+<Warning>
+Do not include a `Z` or offset (e.g., `+00:00`) in datetime strings passed to this service. The service parses `LocalDateTime` values, not `ZonedDateTime`.
+</Warning>

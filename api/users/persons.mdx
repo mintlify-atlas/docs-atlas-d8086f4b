@@ -1,0 +1,792 @@
+---
+title: 'Persons'
+description: 'Manage person profiles for all user types via the user-service. Persons are polymorphic — each type carries a different set of fields.'
+---
+
+The `/persons` endpoints are served by the **user-service**. A person profile is the human-readable record linked to an identity-service user via `authUserId`. Profiles are polymorphic: the base fields apply to all types, and each subtype (`ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT`) adds its own fields.
+
+<Note>
+  Person profiles are created automatically when you call `POST /users`. You only need to call the person endpoints directly to read or update profile data after creation, or when using the agent-specific flows.
+</Note>
+
+---
+
+## Person types and fields
+
+All person types share the following base fields.
+
+<ResponseField name="id" type="string">
+  MongoDB document `_id`. Conventionally formatted as `person_<authUserId>`.
+</ResponseField>
+
+<ResponseField name="authUserId" type="string">
+  The `_id` of the corresponding user in the identity-service. Unique index.
+</ResponseField>
+
+<ResponseField name="firstName" type="string">
+  Person's first name.
+</ResponseField>
+
+<ResponseField name="lastName" type="string">
+  Person's last name.
+</ResponseField>
+
+<ResponseField name="fullName" type="string">
+  Concatenation of `firstName` and `lastName`.
+</ResponseField>
+
+<ResponseField name="birthDate" type="string">
+  ISO-8601 date (`YYYY-MM-DD`).
+</ResponseField>
+
+<ResponseField name="phone" type="string">
+  Contact phone number.
+</ResponseField>
+
+<ResponseField name="email" type="string">
+  Email address, mirrored from the identity-service user.
+</ResponseField>
+
+<ResponseField name="personType" type="string">
+  Discriminator field. One of: `ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT`.
+</ResponseField>
+
+<ResponseField name="roleIds" type="string[]">
+  Array of role document IDs assigned via the access-control-service.
+</ResponseField>
+
+<ResponseField name="customRole" type="boolean">
+  `true` when roles were assigned individually rather than derived from `personType`.
+</ResponseField>
+
+<ResponseField name="createdAt" type="string">
+  ISO-8601 timestamp of record creation.
+</ResponseField>
+
+<ResponseField name="updatedAt" type="string">
+  ISO-8601 timestamp of last modification.
+</ResponseField>
+
+### Type-specific fields
+
+<Tabs>
+  <Tab title="Admin">
+    Admins share only the base `PersonDocument` fields. No additional fields are stored on the `AdminDocument` subtype.
+
+    ```json Example
+    {
+      "id": "person_usr_test_admin",
+      "authUserId": "usr_test_admin",
+      "firstName": "Admin",
+      "lastName": "System",
+      "fullName": "Admin System",
+      "birthDate": "1990-01-01",
+      "phone": "111",
+      "email": "admin@admin",
+      "personType": "ADMIN",
+      "roleIds": ["rol_admin"],
+      "customRole": false,
+      "createdAt": "2026-04-08T00:00:00Z",
+      "updatedAt": "2026-04-08T00:00:00Z"
+    }
+    ```
+  </Tab>
+
+  <Tab title="Employee">
+    <ResponseField name="department" type="string">
+      Department the employee belongs to (e.g., `"Ventas"`, `"Alquileres"`).
+    </ResponseField>
+
+    <ResponseField name="position" type="string">
+      Job title or position within the department (e.g., `"Agent"`).
+    </ResponseField>
+
+    <ResponseField name="hireDate" type="string">
+      ISO-8601 date of the employee's hire date.
+    </ResponseField>
+
+    <ResponseField name="assignedClientIds" type="string[]">
+      Array of `authUserId` values for interested clients assigned to this agent.
+    </ResponseField>
+
+    ```json Example
+    {
+      "id": "person_usr_test_agent_1",
+      "authUserId": "usr_test_agent_1",
+      "firstName": "John",
+      "lastName": "Doe",
+      "fullName": "John Doe",
+      "birthDate": "1990-01-01",
+      "phone": "222",
+      "email": "agent1@user",
+      "personType": "EMPLOYEE",
+      "roleIds": ["rol_agent"],
+      "customRole": false,
+      "department": "Ventas",
+      "position": "Agent",
+      "hireDate": "2026-04-08",
+      "assignedClientIds": ["usr_test_client_1"],
+      "createdAt": "2026-04-08T00:00:00Z",
+      "updatedAt": "2026-04-08T00:00:00Z"
+    }
+    ```
+  </Tab>
+
+  <Tab title="Owner">
+    <ResponseField name="taxId" type="string">
+      Tax identification number (e.g., `"NIT-111"`).
+    </ResponseField>
+
+    <ResponseField name="address" type="string">
+      Physical address of the owner.
+    </ResponseField>
+
+    <ResponseField name="propertyIds" type="string[]">
+      Array of property document IDs owned by this person. Back-populated by the property-service.
+    </ResponseField>
+
+    ```json Example
+    {
+      "id": "person_usr_test_owner_1",
+      "authUserId": "usr_test_owner_1",
+      "firstName": "Mike",
+      "lastName": "Owner",
+      "fullName": "Mike Owner",
+      "birthDate": "1990-01-01",
+      "phone": "444",
+      "email": "owner1@user",
+      "personType": "OWNER",
+      "roleIds": ["rol_owner"],
+      "customRole": false,
+      "taxId": "NIT-111",
+      "address": "Av. Principal 123",
+      "propertyIds": ["prop_venta_001", "prop_anti_003"],
+      "createdAt": "2026-04-08T00:00:00Z",
+      "updatedAt": "2026-04-08T00:00:00Z"
+    }
+    ```
+  </Tab>
+
+  <Tab title="Interested client">
+    <ResponseField name="preferredContactMethod" type="string">
+      Preferred method of contact (e.g., `"EMAIL"`, `"PHONE"`).
+    </ResponseField>
+
+    <ResponseField name="budget" type="string">
+      Maximum budget as a string value (e.g., `"150000"`).
+    </ResponseField>
+
+    <ResponseField name="preferredZone" type="string">
+      Preferred geographic area for the property search (e.g., `"Zona Norte"`).
+    </ResponseField>
+
+    <ResponseField name="preferredPropertyType" type="string">
+      Preferred property category. One of: `"CASA"`, `"APARTAMENTO"`, `"LOCAL"`.
+    </ResponseField>
+
+    <ResponseField name="preferredRooms" type="number">
+      Preferred number of rooms.
+    </ResponseField>
+
+    <ResponseField name="activo" type="boolean">
+      `true` when the client is active. Set to `false` by the deactivate endpoint.
+    </ResponseField>
+
+    <ResponseField name="lastActivityDate" type="string">
+      ISO-8601 date of the client's most recent recorded activity. Updated by internal service calls.
+    </ResponseField>
+
+    <ResponseField name="fechaBaja" type="string">
+      ISO-8601 date when the client was deactivated. `null` when `activo` is `true`.
+    </ResponseField>
+
+    <ResponseField name="motivoBaja" type="string">
+      Reason provided for deactivation. `null` when `activo` is `true`.
+    </ResponseField>
+
+    ```json Example
+    {
+      "id": "person_usr_test_client_1",
+      "authUserId": "usr_test_client_1",
+      "firstName": "Boo",
+      "lastName": "Client",
+      "fullName": "Boo Client",
+      "birthDate": "1990-01-01",
+      "phone": "555",
+      "email": "client1@user",
+      "personType": "INTERESTED_CLIENT",
+      "roleIds": ["rol_interested_client"],
+      "customRole": false,
+      "preferredContactMethod": "EMAIL",
+      "budget": "150000",
+      "preferredZone": "Any",
+      "preferredPropertyType": "CASA",
+      "preferredRooms": 3,
+      "activo": true,
+      "lastActivityDate": null,
+      "fechaBaja": null,
+      "motivoBaja": null,
+      "createdAt": "2026-04-08T00:00:00Z",
+      "updatedAt": "2026-04-08T00:00:00Z"
+    }
+    ```
+  </Tab>
+</Tabs>
+
+---
+
+## List all persons
+
+**`GET /persons`**
+
+Returns all person profiles. Use the `type` and `activo` query parameters to filter results.
+
+### Query parameters
+
+<ParamField query="type" type="string">
+  Filter by person type. One of: `ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT`. Omit to return all types.
+</ParamField>
+
+<ParamField query="activo" type="boolean">
+  Filter by active status. Only meaningful for `INTERESTED_CLIENT` records. Pass `true` to return only active clients, `false` to return only deactivated clients.
+</ParamField>
+
+### Response
+
+Array of person objects. Fields present depend on `personType` — see [type-specific fields](#type-specific-fields) above.
+
+<RequestExample>
+
+```bash cURL — all persons
+curl --request GET \
+  --url https://api.example.com/persons \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+```bash cURL — active interested clients only
+curl --request GET \
+  --url 'https://api.example.com/persons?type=INTERESTED_CLIENT&activo=true' \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+---
+
+## Get person by ID
+
+**`GET /persons/{id}`**
+
+Returns a single person profile by their person document `_id`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the person document (e.g., `"person_usr_test_admin"`).
+</ParamField>
+
+| Status | Reason |
+|--------|--------|
+| `404 Not Found` | No person exists with the given ID. |
+
+---
+
+## Get person by auth user ID
+
+**`GET /persons/by-auth/{authUserId}`**
+
+Looks up a person profile by the linked identity-service user ID. Use this when you have a user's JWT `sub` claim and need their full profile.
+
+### Path parameters
+
+<ParamField path="authUserId" type="string" required>
+  The `_id` from the identity-service `users` collection (the JWT `sub` claim).
+</ParamField>
+
+| Status | Reason |
+|--------|--------|
+| `404 Not Found` | No person profile linked to this `authUserId`. |
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url https://api.example.com/persons/by-auth/usr_test_agent_1 \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+---
+
+## Update person
+
+**`PUT /persons/{id}`**
+
+Updates a person profile by person document ID. Only supplied fields are changed.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the person document to update.
+</ParamField>
+
+### Request body
+
+<ParamField body="firstName" type="string">
+  Updated first name.
+</ParamField>
+
+<ParamField body="lastName" type="string">
+  Updated last name.
+</ParamField>
+
+<ParamField body="birthDate" type="string">
+  Updated birth date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField body="phone" type="string">
+  Updated phone number.
+</ParamField>
+
+<ParamField body="department" type="string">
+  Employee-specific. Updated department.
+</ParamField>
+
+<ParamField body="position" type="string">
+  Employee-specific. Updated position.
+</ParamField>
+
+<ParamField body="hireDate" type="string">
+  Employee-specific. Updated hire date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField body="taxId" type="string">
+  Owner-specific. Updated tax ID.
+</ParamField>
+
+<ParamField body="address" type="string">
+  Owner-specific. Updated address.
+</ParamField>
+
+<ParamField body="propertyIds" type="string[]">
+  Owner-specific. Full replacement list of owned property IDs.
+</ParamField>
+
+<ParamField body="preferredContactMethod" type="string">
+  Interested-client-specific. Updated contact preference.
+</ParamField>
+
+<ParamField body="budget" type="string">
+  Interested-client-specific. Updated budget.
+</ParamField>
+
+<ParamField body="preferredZone" type="string">
+  Interested-client-specific. Updated preferred zone.
+</ParamField>
+
+<ParamField body="preferredPropertyType" type="string">
+  Interested-client-specific. Updated preferred property type.
+</ParamField>
+
+<ParamField body="preferredRooms" type="number">
+  Interested-client-specific. Updated preferred number of rooms.
+</ParamField>
+
+### Response
+
+Returns the updated person object.
+
+---
+
+## Deactivate person (soft delete)
+
+**`PUT /persons/{id}/deactivate`**
+
+Soft-deactivates an `INTERESTED_CLIENT` person profile. Sets `activo` to `false`, records the `fechaBaja` (today's date), and stores the provided reason in `motivoBaja`. The record is preserved for audit purposes.
+
+<Note>
+  This endpoint applies only to `INTERESTED_CLIENT` profiles. The `motivo` query parameter is required.
+</Note>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the client person document to deactivate.
+</ParamField>
+
+### Query parameters
+
+<ParamField query="motivo" type="string" required>
+  Human-readable reason for the deactivation (e.g., `"Compró una propiedad"`).
+</ParamField>
+
+### Headers
+
+<ParamField header="X-Auth-User-Id" type="string" required>
+  The `authUserId` of the admin or agent performing the deactivation. Used for audit logging.
+</ParamField>
+
+### Response
+
+Returns the updated person object with `activo: false`, `fechaBaja`, and `motivoBaja` populated.
+
+<RequestExample>
+
+```bash cURL
+curl --request PUT \
+  --url 'https://api.example.com/persons/person_usr_test_client_1/deactivate?motivo=Compró+una+propiedad' \
+  --header 'Authorization: Bearer <accessToken>' \
+  --header 'X-Auth-User-Id: usr_test_admin'
+```
+
+</RequestExample>
+
+---
+
+## Find inactive clients
+
+**`GET /persons/inactivos`**
+
+Returns `INTERESTED_CLIENT` profiles with no recorded activity in the last N days. Use this to identify clients who may need follow-up.
+
+### Query parameters
+
+<ParamField query="diasSinActividad" type="number" default="90">
+  Number of days of inactivity threshold. Clients whose `lastActivityDate` is older than `diasSinActividad` days ago (or is `null`) are returned.
+</ParamField>
+
+### Response
+
+Array of `INTERESTED_CLIENT` person objects matching the inactivity criteria.
+
+<RequestExample>
+
+```bash cURL — clients inactive for 60+ days
+curl --request GET \
+  --url 'https://api.example.com/persons/inactivos?diasSinActividad=60' \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+---
+
+## Agent-specific endpoints
+
+These endpoints are designed for use by authenticated agents (role `AGENT`). The agent's identity is read from the `X-Auth-User-Id` request header, which the API gateway injects automatically from the validated JWT.
+
+<Tip>
+  The API gateway strips and re-injects `X-Auth-User-Id` from the JWT. Do not set this header manually from external clients — it will be overwritten.
+</Tip>
+
+### Get agent's clients
+
+**`GET /persons/agents/clients`**
+
+Returns the list of `INTERESTED_CLIENT` profiles assigned to the authenticated agent.
+
+### Headers
+
+<ParamField header="X-Auth-User-Id" type="string" required>
+  Injected by the gateway. The `authUserId` of the authenticated agent.
+</ParamField>
+
+### Response
+
+Array of `INTERESTED_CLIENT` person objects whose `assignedClientIds` reference includes this agent.
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url https://api.example.com/persons/agents/clients \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+---
+
+### Create client for agent
+
+**`POST /persons/agents/clients`**
+
+Creates a new `INTERESTED_CLIENT` person profile and automatically assigns it to the authenticated agent. The agent's ID is added to the client's assignment and the agent's `assignedClientIds` list is updated.
+
+### Headers
+
+<ParamField header="X-Auth-User-Id" type="string" required>
+  Injected by the gateway. The `authUserId` of the authenticated agent.
+</ParamField>
+
+### Request body
+
+<ParamField body="authUserId" type="string" required>
+  The `_id` of the pre-existing user in the identity-service to link this profile to.
+</ParamField>
+
+<ParamField body="firstName" type="string" required>
+  Client's first name.
+</ParamField>
+
+<ParamField body="lastName" type="string" required>
+  Client's last name.
+</ParamField>
+
+<ParamField body="birthDate" type="string" required>
+  Client's birth date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField body="phone" type="string" required>
+  Client's phone number.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  Client's email address.
+</ParamField>
+
+<ParamField body="preferredContactMethod" type="string">
+  Preferred contact method (e.g., `"EMAIL"`, `"PHONE"`).
+</ParamField>
+
+<ParamField body="budget" type="string">
+  Client's budget.
+</ParamField>
+
+<ParamField body="preferredZone" type="string">
+  Preferred geographic zone.
+</ParamField>
+
+<ParamField body="preferredPropertyType" type="string">
+  Preferred property type (`"CASA"`, `"APARTAMENTO"`, `"LOCAL"`).
+</ParamField>
+
+<ParamField body="preferredRooms" type="number">
+  Preferred number of rooms.
+</ParamField>
+
+### Response
+
+Returns the created person object. HTTP status `201 Created`.
+
+---
+
+### Update agent's client
+
+**`PUT /persons/agents/clients/{clientId}`**
+
+Updates a client profile that is assigned to the authenticated agent. Returns `403 Forbidden` if the agent is not assigned to the specified client.
+
+### Path parameters
+
+<ParamField path="clientId" type="string" required>
+  The person document `_id` of the client to update.
+</ParamField>
+
+### Headers
+
+<ParamField header="X-Auth-User-Id" type="string" required>
+  Injected by the gateway. The `authUserId` of the authenticated agent.
+</ParamField>
+
+### Request body
+
+Same optional fields as [Update person](#update-person).
+
+### Response
+
+Returns the updated person object.
+
+---
+
+## Favorites
+
+These endpoints manage a client's saved property favorites. All endpoints require the `X-Auth-User-Id` header containing the authenticated client's `authUserId`.
+
+### Add to favorites
+
+**`POST /api/favoritos`**
+
+Adds a property to the authenticated client's favorites list.
+
+### Request body
+
+<ParamField body="propertyId" type="string" required>
+  The `_id` of the property to add.
+</ParamField>
+
+<RequestExample>
+
+```bash cURL
+curl --request POST \
+  --url https://api.example.com/api/favoritos \
+  --header 'Authorization: Bearer <accessToken>' \
+  --header 'X-Auth-User-Id: usr_test_client_1' \
+  --header 'Content-Type: application/json' \
+  --data '{"propertyId": "prop_venta_001"}'
+```
+
+</RequestExample>
+
+---
+
+### Remove from favorites
+
+**`DELETE /api/favoritos/{propertyId}`**
+
+Removes a property from the authenticated client's favorites list.
+
+### Path parameters
+
+<ParamField path="propertyId" type="string" required>
+  The `_id` of the property to remove.
+</ParamField>
+
+---
+
+### List favorites
+
+**`GET /api/favoritos`**
+
+Returns the list of property IDs currently in the authenticated client's favorites.
+
+### Response
+
+Array of property ID strings (e.g., `["prop_venta_001", "prop_alq_002"]`).
+
+---
+
+### Favorites history
+
+**`GET /api/favoritos/history`**
+
+Returns the full favorites history for the authenticated client, including add and remove events with timestamps.
+
+### Query parameters
+
+<ParamField query="limit" type="number" default="20">
+  Maximum number of history entries to return.
+</ParamField>
+
+### Response
+
+Array of history entry objects, each containing `propertyId`, `action` (`"ADDED"` / `"REMOVED"`), and `timestamp`.
+
+---
+
+### Property favorites history
+
+**`GET /api/favoritos/history/{propertyId}`**
+
+Returns the favorites history for a specific property for the authenticated client.
+
+### Path parameters
+
+<ParamField path="propertyId" type="string" required>
+  The `_id` of the property to retrieve history for.
+</ParamField>
+
+---
+
+## Audit logs
+
+### List audit logs
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+**`GET /audit-logs`**
+
+Returns all audit log entries from the user-service, sorted by `timestamp` descending. Each entry records a `CREATED` or `UPDATED` event on a person profile, capturing which fields changed and who made the change.
+
+### Response
+
+<ResponseField name="[]" type="object[]">
+  Array of audit log entries, ordered newest first.
+
+  <Expandable title="Audit log entry fields">
+    <ResponseField name="id" type="string">
+      Unique log entry ID.
+    </ResponseField>
+    <ResponseField name="timestamp" type="string">
+      ISO-8601 timestamp of when the change occurred.
+    </ResponseField>
+    <ResponseField name="changedBy" type="string">
+      The `authUserId` of the actor who made the change, or `"system"` for automated operations.
+    </ResponseField>
+    <ResponseField name="action" type="string">
+      One of: `"CREATED"`, `"UPDATED"`.
+    </ResponseField>
+    <ResponseField name="personId" type="string">
+      The `_id` of the person document that was affected.
+    </ResponseField>
+    <ResponseField name="personName" type="string">
+      Full name of the person at the time of the event.
+    </ResponseField>
+    <ResponseField name="personType" type="string">
+      The person's type at the time of the event.
+    </ResponseField>
+    <ResponseField name="changes" type="object[]">
+      Array of field-level changes.
+
+      <Expandable title="FieldChange fields">
+        <ResponseField name="field" type="string">
+          Name of the field that changed.
+        </ResponseField>
+        <ResponseField name="oldValue" type="string">
+          Previous value (as string).
+        </ResponseField>
+        <ResponseField name="newValue" type="string">
+          New value (as string).
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url https://api.example.com/audit-logs \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+[
+  {
+    "id": "audit_664xyz",
+    "timestamp": "2026-04-08T14:23:00Z",
+    "changedBy": "usr_test_admin",
+    "action": "UPDATED",
+    "personId": "person_usr_test_client_1",
+    "personName": "Boo Client",
+    "personType": "INTERESTED_CLIENT",
+    "changes": [
+      {
+        "field": "budget",
+        "oldValue": "150000",
+        "newValue": "200000"
+      }
+    ]
+  },
+  {
+    "id": "audit_664abc",
+    "timestamp": "2026-04-08T10:00:00Z",
+    "changedBy": "system",
+    "action": "CREATED",
+    "personId": "person_usr_test_client_1",
+    "personName": "Boo Client",
+    "personType": "INTERESTED_CLIENT",
+    "changes": []
+  }
+]
+```
+
+</ResponseExample>

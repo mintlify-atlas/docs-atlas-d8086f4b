@@ -1,97 +1,70 @@
 ---
-title: "Introduction"
-description: "Welcome to the new home for your documentation"
+title: "Droca Inmob Backend"
+description: "A Spring Cloud microservices backend for real-estate management — properties, users, visit scheduling, and notifications through a unified API Gateway."
 ---
 
-## Setting up
+Droca Inmob Backend is the server-side platform for TD Inmobiliaria, a real-estate management system built with Java 21 and Spring Boot 3. It exposes a single API Gateway at port 8080 backed by eight specialized microservices that together handle authentication, role-based access control, property listings, visit scheduling, and email notifications.
 
-Get your documentation site up and running in minutes.
-
-<Card
-  title="Start here"
-  icon="rocket"
-  href="/quickstart"
-  horizontal
->
-  Follow our three step quickstart guide.
-</Card>
-
-## Make it yours
-
-Design a docs site that looks great and empowers your users.
-
-<Columns cols={2}>
-  <Card
-    title="Edit locally"
-    icon="pen-to-square"
-    href="/development"
-  >
-    Edit your docs locally and preview them in real time.
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Get the system running locally in minutes with MongoDB, MailHog, and all eight services.
   </Card>
-  <Card
-    title="Customize your site"
-    icon="palette"
-    href="/essentials/settings"
-  >
-    Customize the design and colors of your site to match your brand.
+  <Card title="Authentication" icon="lock" href="/authentication">
+    Learn how to obtain a JWT token and authenticate requests to the API.
   </Card>
-    <Card
-    title="Set up navigation"
-    icon="map"
-    href="/essentials/navigation"
-  >
-    Organize your docs to help users find what they need and succeed with your product.
+  <Card title="Architecture" icon="sitemap" href="/architecture/overview">
+    Understand the microservices topology, service discovery, and inter-service communication.
   </Card>
-  <Card
-    title="API documentation"
-    icon="terminal"
-    href="/api-reference/introduction"
-  >
-    Auto-generate API documentation from OpenAPI specifications.
+  <Card title="API Reference" icon="code" href="/api/auth/login">
+    Browse all endpoints with request/response schemas, parameters, and curl examples.
   </Card>
-</Columns>
+</CardGroup>
 
-## Create beautiful pages
+## What you can do with this API
 
-Everything you need to create world-class documentation.
+<CardGroup cols={2}>
+  <Card title="Manage properties" icon="building" href="/guides/property-management">
+    Create listings, upload images and documents, assign agents and owners, and track price history.
+  </Card>
+  <Card title="Schedule visits" icon="calendar" href="/guides/visit-scheduling">
+    Accept visit requests from clients, schedule calendar events, and reassign visits between agents.
+  </Card>
+  <Card title="Manage users" icon="users" href="/guides/user-management">
+    Register admins, agents, owners, and clients. Assign roles and manage profiles.
+  </Card>
+  <Card title="Roles & permissions" icon="shield-halved" href="/guides/roles-permissions">
+    Configure role-based access control with granular per-resource permissions.
+  </Card>
+</CardGroup>
 
-<Columns cols={2}>
-  <Card
-    title="Write with MDX"
-    icon="pen-fancy"
-    href="/essentials/markdown"
-  >
-    Use MDX to style your docs pages.
-  </Card>
-  <Card
-    title="Code samples"
-    icon="code"
-    href="/essentials/code"
-  >
-    Add sample code to demonstrate how to use your product.
-  </Card>
-  <Card
-    title="Images"
-    icon="image"
-    href="/essentials/images"
-  >
-    Display images and other media.
-  </Card>
-  <Card
-    title="Reusable snippets"
-    icon="recycle"
-    href="/essentials/reusable-snippets"
-  >
-    Write once and reuse across your docs.
-  </Card>
-</Columns>
+## How the system works
 
-## Need inspiration?
+All requests enter through a single API Gateway (`http://localhost:8080`). The gateway validates your JWT token and routes the request to the appropriate downstream service. You never need to call individual services directly.
 
-<Card
-  title="See complete examples"
-  icon="stars"
-  href="https://mintlify.com/customers"
->
-  Browse our showcase of exceptional documentation sites.
-</Card>
+<Steps>
+  <Step title="Obtain a token">
+    Call `POST /auth/login` with your email and password to receive a JWT access token and a refresh token.
+  </Step>
+  <Step title="Authenticate requests">
+    Include the token in every request using the `Authorization: Bearer <token>` header.
+  </Step>
+  <Step title="Call any endpoint">
+    Use any endpoint through the gateway at `http://localhost:8080`. The gateway injects your identity into downstream services automatically.
+  </Step>
+  <Step title="Refresh when needed">
+    When your access token expires (1 hour), call `POST /auth/refresh` with your refresh token to get a new one.
+  </Step>
+</Steps>
+
+## Service ports
+
+| Service | Port | Purpose |
+|---|---|---|
+| API Gateway | 8080 | Single entry point for all requests |
+| Identity Service | 8081 | Authentication and token management |
+| Access Control | 8082 | Roles and permissions |
+| Notification Service | 8083 | Email notifications |
+| User Service | 8084 | Person profile management |
+| Property Service | 8085 | Property listings and files |
+| Visit Calendar | 8086 | Visit scheduling and calendar |
+| Service Registry | 8761 | Eureka service discovery dashboard |

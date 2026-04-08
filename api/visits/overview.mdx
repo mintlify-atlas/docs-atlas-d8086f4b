@@ -1,0 +1,288 @@
+---
+title: "Visits & Calendar"
+description: "Schedule property visits, check for conflicts, and view the team's shared calendar."
+keywords: ["visits", "calendar", "scheduling", "conflict", "agenda"]
+---
+
+## Overview
+
+The visits system allows agents to schedule property visits on behalf of clients. All confirmed visits appear on a shared team calendar so the entire team can see who is visiting which property and when.
+
+When a visit is created, the service automatically checks for scheduling conflicts — both against the property (another agent may have already booked it) and against the agent's own schedule. If a conflict is detected, the request is rejected with a `409 Conflict` response.
+
+All datetimes are represented in **ISO 8601** format (e.g., `2026-04-10T10:00:00`).
+
+### Calendar event statuses
+
+| Status      | Meaning                                    |
+| ----------- | ------------------------------------------ |
+| `SCHEDULED` | Visit is booked; awaiting confirmation     |
+| `CONFIRMED` | Visit has been explicitly confirmed        |
+| `CANCELLED` | Visit was cancelled by the agent           |
+| `COMPLETED` | Visit took place and is marked as done     |
+
+### Event types
+
+| Type             | Created by                                      |
+| ---------------- | ----------------------------------------------- |
+| `VISIT`          | An agent scheduling a visit directly            |
+| `CLIENT_REQUEST` | A client's visit request accepted by an agent   |
+
+---
+
+## GET /api/calendar
+
+Retrieve the team's shared calendar for a given date range. The authenticated agent is identified via the `X-Agent-Id` header; their own events are flagged with `ownEvent: true` to allow the frontend to highlight them.
+
+**Authentication:** JWT required. Pass the agent's ID in the `X-Agent-Id` header.
+
+### Query parameters
+
+<ParamField query="from" type="string" required>
+  Start of the date range in ISO 8601 format. Example: `2026-04-01T00:00:00`
+</ParamField>
+
+<ParamField query="to" type="string" required>
+  End of the date range in ISO 8601 format. Example: `2026-04-30T23:59:59`
+</ParamField>
+
+<ParamField query="agentId" type="string">
+  Filter results to show only events assigned to a specific agent.
+</ParamField>
+
+<ParamField query="propertyId" type="string">
+  Filter results to show only events for a specific property.
+</ParamField>
+
+### Response
+
+Returns a `CalendarResponse` envelope containing a list of `CalendarEvent` objects and summary counts.
+
+<ResponseField name="success" type="boolean" required>
+  `true` when the request succeeded.
+</ResponseField>
+
+<ResponseField name="data" type="object" required>
+  <Expandable title="CalendarResponse properties">
+    <ResponseField name="events" type="CalendarEvent[]" required>
+      List of calendar events in the requested range.
+
+      <Expandable title="CalendarEvent properties">
+        <ResponseField name="_id" type="string">Unique event identifier.</ResponseField>
+        <ResponseField name="propertyId" type="string">ID of the property being visited.</ResponseField>
+        <ResponseField name="propertyName" type="string">Display name of the property.</ResponseField>
+        <ResponseField name="propertyAddress" type="string">Address of the property.</ResponseField>
+        <ResponseField name="agentId" type="string">ID of the agent responsible for the visit.</ResponseField>
+        <ResponseField name="agentName" type="string">Full name of the agent.</ResponseField>
+        <ResponseField name="clientId" type="string">ID of the client being shown the property (if applicable).</ResponseField>
+        <ResponseField name="clientName" type="string">Full name of the client.</ResponseField>
+        <ResponseField name="startTime" type="string">ISO 8601 start datetime of the visit.</ResponseField>
+        <ResponseField name="endTime" type="string">ISO 8601 end datetime of the visit.</ResponseField>
+        <ResponseField name="type" type="string">Event type: `VISIT` or `CLIENT_REQUEST`.</ResponseField>
+        <ResponseField name="status" type="string">Current status: `SCHEDULED`, `CONFIRMED`, `CANCELLED`, or `COMPLETED`.</ResponseField>
+        <ResponseField name="notes" type="string">Additional notes attached to the event.</ResponseField>
+        <ResponseField name="createdAt" type="string">ISO 8601 datetime when the event was created.</ResponseField>
+        <ResponseField name="ownEvent" type="boolean">
+          `true` when this event belongs to the authenticated agent. Useful for visual highlighting in calendar UIs.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+
+    <ResponseField name="from" type="string">Start of the queried range (ISO 8601).</ResponseField>
+    <ResponseField name="to" type="string">End of the queried range (ISO 8601).</ResponseField>
+    <ResponseField name="totalEvents" type="number">Total number of events in the range.</ResponseField>
+    <ResponseField name="myEvents" type="number">Number of events belonging to the authenticated agent.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+---
+
+## POST /api/visits
+
+Schedule a new property visit. The service validates that neither the property nor the agent has a conflicting booking in the requested time slot.
+
+**Authentication:** JWT required.
+
+### Request body
+
+<ParamField body="propertyId" type="string" required>
+  ID of the property to visit.
+</ParamField>
+
+<ParamField body="propertyName" type="string" required>
+  Display name of the property (stored on the event for rendering without extra lookups).
+</ParamField>
+
+<ParamField body="propertyAddress" type="string">
+  Address of the property.
+</ParamField>
+
+<ParamField body="agentId" type="string" required>
+  ID of the agent conducting the visit.
+</ParamField>
+
+<ParamField body="agentName" type="string" required>
+  Full name of the agent.
+</ParamField>
+
+<ParamField body="startTime" type="string" required>
+  ISO 8601 datetime when the visit begins. Example: `2026-04-10T10:00:00`
+</ParamField>
+
+<ParamField body="endTime" type="string" required>
+  ISO 8601 datetime when the visit ends. Example: `2026-04-10T11:00:00`
+</ParamField>
+
+<ParamField body="notes" type="string">
+  Optional notes or instructions for the visit.
+</ParamField>
+
+### Response
+
+`201 Created` — Returns the newly created `CalendarEvent` with `status: SCHEDULED`.
+
+`409 Conflict` — Returned when the property or agent already has a booking that overlaps the requested time slot. The response body includes the conflicting events and an optional suggested alternative time.
+
+<Warning>
+  A 409 response does not create a partial record. No event is persisted on conflict. Use `GET /api/visits/conflict-check` to pre-validate before submitting the form.
+</Warning>
+
+### Example: schedule a visit
+
+```bash
+curl -X POST https://api.example.com/api/visits \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "propertyId": "prop_casa_001",
+    "propertyName": "Casa de Lujo Zona Sur",
+    "propertyAddress": "Calle 1 Sur 123",
+    "agentId": "agent_001",
+    "agentName": "John Doe",
+    "startTime": "2026-04-10T10:00:00",
+    "endTime": "2026-04-10T11:00:00",
+    "notes": "Client is interested in the garden area"
+  }'
+```
+
+---
+
+## GET /api/visits/conflict-check
+
+Check whether a time slot is already booked for a given property before submitting the scheduling form. This allows the frontend to display an inline warning without creating any records.
+
+**Authentication:** JWT required.
+
+### Query parameters
+
+<ParamField query="propertyId" type="string" required>
+  ID of the property to check.
+</ParamField>
+
+<ParamField query="startTime" type="string" required>
+  Proposed visit start time in ISO 8601 format.
+</ParamField>
+
+<ParamField query="endTime" type="string" required>
+  Proposed visit end time in ISO 8601 format.
+</ParamField>
+
+### Response
+
+<ResponseField name="hasConflict" type="boolean" required>
+  `true` if the slot overlaps with an existing event for this property.
+</ResponseField>
+
+<ResponseField name="message" type="string">
+  Human-readable description of the conflict status.
+</ResponseField>
+
+<ResponseField name="conflictingEvents" type="CalendarEvent[]">
+  List of events that overlap the requested slot. Empty when `hasConflict` is `false`.
+</ResponseField>
+
+<ResponseField name="suggestedStartTime" type="string">
+  An alternative start time that avoids the conflict, when available.
+</ResponseField>
+
+<ResponseField name="suggestedEndTime" type="string">
+  An alternative end time that avoids the conflict, when available.
+</ResponseField>
+
+### Example: check for conflicts
+
+```bash
+curl "https://api.example.com/api/visits/conflict-check?\
+propertyId=prop_casa_001&\
+startTime=2026-04-10T10:00:00&\
+endTime=2026-04-10T11:00:00" \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## GET /api/visits/agenda
+
+Retrieve all visits for a specific agent on a given day. Useful for rendering a daily agenda view in the agent's dashboard.
+
+**Authentication:** JWT required.
+
+### Query parameters
+
+<ParamField query="agentId" type="string" required>
+  ID of the agent whose agenda to retrieve.
+</ParamField>
+
+<ParamField query="day" type="string" required>
+  The day to query, provided as an ISO 8601 datetime at the start of the day. Example: `2026-04-10T00:00:00`
+</ParamField>
+
+### Response
+
+Array of `CalendarEvent` objects for that agent on the given day, ordered by `startTime`.
+
+---
+
+## GET /api/visits/\{id\}
+
+Retrieve the details of a single calendar event.
+
+**Authentication:** JWT required. The agent's ID may be passed in the `X-Agent-Id` header to set `ownEvent` on the response.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the calendar event.
+</ParamField>
+
+### Response
+
+A single `CalendarEvent` object. Returns `404` if the event does not exist.
+
+---
+
+## PATCH /api/visits/\{id\}/cancel
+
+Cancel an existing visit. Only the agent who owns the event may cancel it.
+
+**Authentication:** JWT required. The cancelling agent's ID must be sent in the `X-Agent-Id` header.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the calendar event to cancel.
+</ParamField>
+
+### Headers
+
+<ParamField header="X-Agent-Id" type="string" required>
+  ID of the authenticated agent requesting cancellation. The agent must be the owner of the event.
+</ParamField>
+
+### Response
+
+The updated `CalendarEvent` with `status` set to `CANCELLED`.
+
+<Tip>
+  After cancellation the time slot becomes available again. Agents can immediately schedule a new visit for the same property and time.
+</Tip>

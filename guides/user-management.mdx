@@ -1,0 +1,354 @@
+---
+title: 'User Management'
+description: 'Create and manage users, person profiles, agent–client relationships, and property favorites.'
+keywords: ['users', 'persons', 'identity', 'ADMIN', 'AGENT', 'OWNER', 'INTERESTED_CLIENT']
+---
+
+## Two-layer user model
+
+Every platform user exists in two separate services that work together automatically.
+
+| Layer | Service | Stores |
+|---|---|---|
+| Auth credentials | `identity-service` | Email, password hash, roles, token state |
+| Person profile | `user-service` | Personal info, type-specific data |
+
+When you call `POST /users`, the identity service creates the auth record **and** calls the user service to create the matching person profile in a single transaction. You never need to create them separately.
+
+<Info>
+The `authUserId` field on a person document is the foreign key back to the identity record. Use `GET /persons/by-auth/{authUserId}` when you have an auth ID and need the full profile.
+</Info>
+
+## User types
+
+| Type | Description |
+|---|---|
+| `ADMIN` | Full system access — can create any user, assign roles, manage all data |
+| `EMPLOYEE` | Agents who manage properties and client relationships |
+| `OWNER` | Property owners; can view their own properties and documents |
+| `INTERESTED_CLIENT` | Prospective buyers or tenants; can browse properties and submit visit requests |
+
+---
+
+## Creating a new user
+
+<Info>
+Requires the `ADMIN` or `AGENT` role.
+</Info>
+
+<Steps>
+  <Step title="Prepare the request body">
+    At minimum you need `firstName`, `lastName`, `email`, `userType`, `roleIds`, `birthDate`, and `phone`. Additional fields depend on the user type.
+
+    <CodeGroup>
+
+    ```json Admin or Employee
+    {
+      "firstName": "Jane",
+      "lastName": "Smith",
+      "email": "jane.smith@example.com",
+      "userType": "EMPLOYEE",
+      "roleIds": ["rol_agent"],
+      "birthDate": "1990-06-15",
+      "phone": "+591 70012345",
+      "department": "Ventas",
+      "position": "Senior Agent",
+      "hireDate": "2024-01-15",
+      "sendTemporaryCredentials": true
+    }
+    ```
+
+    ```json Owner
+    {
+      "firstName": "Mike",
+      "lastName": "Owner",
+      "email": "mike.owner@example.com",
+      "userType": "OWNER",
+      "roleIds": ["rol_owner"],
+      "birthDate": "1975-03-20",
+      "phone": "+591 70099999",
+      "taxId": "NIT-123456",
+      "sendTemporaryCredentials": true
+    }
+    ```
+
+    ```json Interested client
+    {
+      "firstName": "Boo",
+      "lastName": "Client",
+      "email": "boo.client@example.com",
+      "userType": "INTERESTED_CLIENT",
+      "roleIds": ["rol_interested_client"],
+      "birthDate": "1995-11-01",
+      "phone": "+591 70055555",
+      "preferredContactMethod": "EMAIL",
+      "budget": "150000",
+      "preferredZone": "Zona Sur",
+      "preferredPropertyType": "CASA",
+      "preferredRooms": 3,
+      "sendTemporaryCredentials": true
+    }
+    ```
+
+    </CodeGroup>
+  </Step>
+
+  <Step title="Send the request">
+
+    ```bash
+    curl -X POST https://api.example.com/users \
+      -H "Authorization: Bearer <token>" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "firstName": "Jane",
+        "lastName": "Smith",
+        "email": "jane.smith@example.com",
+        "userType": "EMPLOYEE",
+        "roleIds": ["rol_agent"],
+        "birthDate": "1990-06-15",
+        "phone": "+591 70012345",
+        "department": "Ventas",
+        "position": "Senior Agent",
+        "sendTemporaryCredentials": true
+      }'
+    ```
+
+  </Step>
+
+  <Step title="Understand the response">
+    The response is a `UserResponse` from the identity service. The `mustChangePassword` flag is `true` when `sendTemporaryCredentials` was set — the user must set a new password on first login.
+
+    ```json
+    {
+      "id": "usr_abc123",
+      "firstName": "Jane",
+      "lastName": "Smith",
+      "fullName": "Jane Smith",
+      "email": "jane.smith@example.com",
+      "userType": "EMPLOYEE",
+      "status": "ACTIVE",
+      "primaryRoleIds": ["rol_agent"],
+      "mustChangePassword": true,
+      "temporaryPassword": true
+    }
+    ```
+  </Step>
+</Steps>
+
+<Note>
+When `sendTemporaryCredentials` is `true`, the notification service sends an email with the temporary password. The `mustChangePassword` flag is set to `true` and the temporary password has an expiry time (`temporaryPasswordExpiresAt`).
+</Note>
+
+---
+
+## Managing existing users
+
+All endpoints below require `ADMIN`. Listing and getting users also accepts `AGENT`.
+
+### List users
+
+```bash
+curl https://api.example.com/users \
+  -H "Authorization: Bearer <token>"
+```
+
+### Get a user by ID
+
+```bash
+curl https://api.example.com/users/usr_abc123 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Update a user
+
+```bash
+curl -X PUT https://api.example.com/users/usr_abc123 \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "firstName": "Jane",
+    "lastName": "Smith-Jones",
+    "phone": "+591 70099876"
+  }'
+```
+
+### Assign roles
+
+Roles take effect on the user's **next login** when a new token is issued.
+
+```bash
+curl -X PUT https://api.example.com/users/usr_abc123/role \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "roleIds": ["rol_agent", "rol_admin"]
+  }'
+```
+
+### Deactivate a user
+
+Deactivation is logical — the record is retained but `status` changes to `INACTIVE`.
+
+```bash
+curl -X PUT https://api.example.com/users/usr_abc123/deactivate \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## Person profiles
+
+The `user-service` exposes person profiles independently of auth credentials.
+
+### List persons
+
+Filter by `type` (`ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT`) and/or `activo` (`true`/`false`):
+
+```bash
+# All active agents
+curl "https://api.example.com/persons?type=EMPLOYEE&activo=true" \
+  -H "Authorization: Bearer <token>"
+
+# All persons
+curl https://api.example.com/persons \
+  -H "Authorization: Bearer <token>"
+```
+
+### Get a person by profile ID
+
+```bash
+curl https://api.example.com/persons/person_usr_abc123 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Get a person by auth user ID
+
+```bash
+curl https://api.example.com/persons/by-auth/usr_abc123 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Update a person profile
+
+```bash
+curl -X PUT https://api.example.com/persons/person_usr_abc123 \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "firstName": "Jane",
+    "lastName": "Smith-Jones",
+    "phone": "+591 70099876"
+  }'
+```
+
+### Deactivate a person (logical)
+
+Pass a `motivo` query parameter explaining the reason. The `X-Auth-User-Id` header identifies who performed the action for the audit log.
+
+```bash
+curl -X PUT "https://api.example.com/persons/person_usr_abc123/deactivate?motivo=CONTRACT_ENDED" \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_admin_001"
+```
+
+---
+
+## Agent–client workflow
+
+Agents can create clients and manage them independently, with the relationship tracked on the `EmployeeDocument` (`assignedClientIds` array).
+
+### Create a client and assign to the authenticated agent
+
+The gateway injects the `X-Auth-User-Id` header automatically from the JWT. You do not set it manually in client-facing applications.
+
+```bash
+curl -X POST https://api.example.com/persons/agents/clients \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_agent_1" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "firstName": "Carlos",
+    "lastName": "Prospect",
+    "email": "carlos@example.com",
+    "birthDate": "1988-04-10",
+    "phone": "+591 70077777",
+    "preferredContactMethod": "PHONE",
+    "budget": "80000",
+    "preferredZone": "Zona Norte",
+    "preferredPropertyType": "APARTAMENTO",
+    "preferredRooms": 2
+  }'
+```
+
+### View the agent's assigned clients
+
+```bash
+curl https://api.example.com/persons/agents/clients \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_agent_1"
+```
+
+### Update a client assigned to the agent
+
+```bash
+curl -X PUT https://api.example.com/persons/agents/clients/person_usr_test_client_1 \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_agent_1" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "budget": "120000",
+    "preferredZone": "Equipetrol"
+  }'
+```
+
+---
+
+## Favorites (for clients)
+
+Clients can save properties they are interested in. Favorites are stored per user and identified by `propertyId`.
+
+### Add a property to favorites
+
+```bash
+curl -X POST https://api.example.com/api/favoritos \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_client_1" \
+  -H "Content-Type: application/json" \
+  -d '{"propertyId": "prop_venta_001"}'
+```
+
+### List favorite property IDs
+
+Returns an array of `propertyId` strings.
+
+```bash
+curl https://api.example.com/api/favoritos \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_client_1"
+```
+
+```json
+["prop_venta_001", "prop_alq_002"]
+```
+
+### Remove a property from favorites
+
+```bash
+curl -X DELETE https://api.example.com/api/favoritos/prop_venta_001 \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_client_1"
+```
+
+### View favorite history
+
+Returns a timestamped log of add/remove actions, useful for understanding client interest patterns.
+
+```bash
+curl "https://api.example.com/api/favoritos/history?limit=20" \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_client_1"
+```
+
+<Warning>
+The `X-Auth-User-Id` header on favorites and agent–client endpoints is injected by the API Gateway from the validated JWT. If you call these services directly (bypassing the gateway), you must supply the header manually.
+</Warning>

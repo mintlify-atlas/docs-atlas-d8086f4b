@@ -1,0 +1,225 @@
+---
+title: "Configuration"
+description: "Key settings in each service's application.yaml and how to customize them for your environment."
+---
+
+<Warning>
+  All default values shown here are **development defaults only**. The MongoDB credentials, JWT secret, and MinIO credentials must be changed before running in any shared or production environment.
+</Warning>
+
+Each microservice is configured through its own `src/main/resources/application.yaml` file. The sections below group the settings developers are most likely to change, with the exact key paths from the source files.
+
+---
+
+## Database
+
+All seven data-access services share a single MongoDB database. Each one has the same connection URI in its `application.yaml`.
+
+```yaml
+spring:
+  data:
+    mongodb:
+      uri: mongodb://admin:admin@localhost:27017/inmobiliaria_db?authSource=admin
+```
+
+This URI appears in:
+- `identity-service/src/main/resources/application.yaml`
+- `access-control-service/src/main/resources/application.yaml`
+- `notification-service/src/main/resources/application.yaml`
+- `user-service/src/main/resources/application.yaml`
+- `property-service/src/main/resources/application.yaml`
+- `visit-calendar-service/src/main/resources/application.yaml`
+
+| URI component | Default value | Description |
+|---|---|---|
+| username | `admin` | MongoDB root username (set when the container was created) |
+| password | `admin` | MongoDB root password |
+| host | `localhost` | MongoDB host |
+| port | `27017` | MongoDB default port |
+| database | `inmobiliaria_db` | Database name, also set via `-e MONGO_INITDB_DATABASE` |
+| `authSource=admin` | `admin` | Authentication database (required when using root credentials) |
+
+To change the credentials, update the URI in **every** service's `application.yaml` and pass matching values to the Docker `run` command (`-e MONGO_INITDB_ROOT_USERNAME`, `-e MONGO_INITDB_ROOT_PASSWORD`).
+
+You can also override the URI at runtime using an environment variable or a Spring `application-prod.yaml` profile instead of editing each file individually.
+
+---
+
+## Authentication (JWT)
+
+JWT settings live exclusively in `identity-service/src/main/resources/application.yaml`. The API gateway validates tokens using the same secret, which it fetches from the identity service at runtime.
+
+```yaml
+app:
+  jwt:
+    secret: 12345678901234567890123456789012
+    access-token-expiration-seconds: 3600
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `app.jwt.secret` | `12345678901234567890123456789012` | HMAC-SHA256 signing key. Must be at least 32 characters. |
+| `app.jwt.access-token-expiration-seconds` | `3600` | Access token lifetime in seconds (1 hour). |
+
+**Refresh token expiry** is hardcoded in `AuthService.java` to 7 days (`Instant.now().plus(7, ChronoUnit.DAYS)`). This cannot currently be changed via `application.yaml`.
+
+<Warning>
+  The default JWT secret `12345678901234567890123456789012` is publicly known. Any token signed with this key can be verified by anyone who reads the source code. Replace it with a cryptographically random 32+ character string before exposing the API on a network.
+</Warning>
+
+---
+
+## Email (SMTP / MailHog)
+
+The notification service sends emails using Spring Mail. In development it points to MailHog's SMTP port.
+
+```yaml
+# notification-service/src/main/resources/application.yaml
+spring:
+  mail:
+    host: localhost
+    port: 1025
+    username:
+    password:
+    properties:
+      mail:
+        smtp:
+          auth: false
+          starttls:
+            enable: false
+
+app:
+  mail:
+    from: no-reply@realestate.local
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `spring.mail.host` | `localhost` | SMTP server hostname |
+| `spring.mail.port` | `1025` | SMTP port (MailHog default) |
+| `spring.mail.username` | _(empty)_ | SMTP username (not needed for MailHog) |
+| `spring.mail.password` | _(empty)_ | SMTP password (not needed for MailHog) |
+| `spring.mail.properties.mail.smtp.auth` | `false` | Enable SMTP authentication |
+| `spring.mail.properties.mail.smtp.starttls.enable` | `false` | Enable STARTTLS |
+| `app.mail.from` | `no-reply@realestate.local` | Sender address shown in outgoing emails |
+
+To switch from MailHog to a real SMTP provider (e.g., Gmail, SendGrid), update `host`, `port`, `username`, `password`, and enable `auth` and `starttls` as required by your provider.
+
+---
+
+## File storage (MinIO)
+
+Property images and documents are stored in MinIO, an S3-compatible object store. Configuration lives in `property-service/src/main/resources/application.yaml`.
+
+```yaml
+minio:
+  endpoint: http://localhost:9000
+  access-key: minioadmin
+  secret-key: minioadmin
+  bucket: properties
+  images:
+    bucket: property-images
+  documents:
+    bucket: documents
+  presigned:
+    expiry-minutes: 15
+```
+
+| Key | Default | Description |
+|-----|---------|-------------|
+| `minio.endpoint` | `http://localhost:9000` | MinIO API endpoint |
+| `minio.access-key` | `minioadmin` | MinIO access key |
+| `minio.secret-key` | `minioadmin` | MinIO secret key |
+| `minio.bucket` | `properties` | Default bucket |
+| `minio.images.bucket` | `property-images` | Bucket for property images |
+| `minio.documents.bucket` | `documents` | Bucket for property documents |
+| `minio.presigned.expiry-minutes` | `15` | Lifetime of presigned download URLs |
+
+<Warning>
+  **MinIO is not started by the launcher or covered in the basic setup steps.** If you use property image or document upload features, you must run MinIO separately and create the three buckets (`properties`, `property-images`, `documents`) before making upload requests.
+
+  Start MinIO with Docker:
+
+  ```bash linux / macOS
+  docker run -d --name buckets \
+    -p 9000:9000 -p 9001:9001 \
+    -v ~/minio-data:/data \
+    -e MINIO_ROOT_USER=minioadmin \
+    -e MINIO_ROOT_PASSWORD=minioadmin \
+    cgr.dev/chainguard/minio:latest server /data --console-address ":9001"
+  ```
+
+  The MinIO console is available at [http://localhost:9001](http://localhost:9001). Create the three buckets there before testing file uploads.
+</Warning>
+
+---
+
+## Service ports
+
+Each service listens on a fixed port defined by `server.port` in its own `application.yaml`.
+
+| Service | File | Port |
+|---------|------|------|
+| `service-registry` | `service-registry/src/main/resources/application.yaml` | `8761` |
+| `api-gateway` | `api-gateway/src/main/resources/application.yaml` | `8080` |
+| `identity-service` | `identity-service/src/main/resources/application.yaml` | `8081` |
+| `access-control-service` | `access-control-service/src/main/resources/application.yaml` | `8082` |
+| `notification-service` | `notification-service/src/main/resources/application.yaml` | `8083` |
+| `user-service` | `user-service/src/main/resources/application.yaml` | `8084` |
+| `property-service` | `property-service/src/main/resources/application.yaml` | `8085` |
+| `visit-calendar-service` | `visit-calendar-service/src/main/resources/application.yaml` | `8086` |
+| MailHog web UI | — | `8025` |
+
+To change a port, update `server.port` in the relevant file. If you change `service-registry` from `8761`, also update the `eureka.client.service-url.defaultZone` value in every other service's `application.yaml`.
+
+---
+
+## Service discovery (Eureka)
+
+Every service (except `service-registry` itself) registers with Eureka using this configuration block:
+
+```yaml
+eureka:
+  client:
+    service-url:
+      defaultZone: http://localhost:8761/eureka/
+  instance:
+    hostname: localhost
+    prefer-ip-address: true
+```
+
+The `service-registry` itself sets `register-with-eureka: false` and `fetch-registry: false` since it is the registry, not a client:
+
+```yaml
+# service-registry/src/main/resources/application.yaml
+eureka:
+  client:
+    register-with-eureka: false
+    fetch-registry: false
+  server:
+    wait-time-in-ms-when-sync-empty: 0
+```
+
+If you move `service-registry` to a different host or port, update `eureka.client.service-url.defaultZone` in all seven client services to match.
+
+---
+
+## Observability
+
+All data-access services expose Spring Boot Actuator endpoints for health checks, info, and metrics:
+
+```yaml
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health,info,metrics
+```
+
+| Endpoint | URL pattern | Description |
+|----------|-------------|-------------|
+| Health | `http://localhost:{port}/actuator/health` | UP / DOWN status |
+| Info | `http://localhost:{port}/actuator/info` | Application metadata |
+| Metrics | `http://localhost:{port}/actuator/metrics` | JVM and request metrics |
+
+The `user-service` additionally writes an audit log to disk at `logs/user-service-audit.log` (relative to the working directory where the service is started).

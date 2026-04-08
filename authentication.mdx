@@ -1,0 +1,210 @@
+---
+title: "Authentication"
+description: "How to obtain a JWT, use it in requests, refresh it, and understand role-based access control in the TD Inmobiliaria API."
+keywords: ["authentication", "jwt", "login", "bearer token", "refresh token", "roles", "authorization"]
+---
+
+All API endpoints (except login, logout, and refresh) require a valid JWT passed in the `Authorization` header. Tokens are issued by the `identity-service` and validated at the `api-gateway` before any request reaches a downstream service.
+
+## How it works
+
+1. You call `POST /auth/login` with your email and password.
+2. The identity-service returns an **access token** and a **refresh token**.
+3. You include the access token in the `Authorization: Bearer <token>` header on every subsequent request.
+4. When the access token expires (after 1 hour), you use the refresh token to get a new pair without logging in again.
+5. Calling `POST /auth/logout` invalidates the refresh token server-side.
+
+## Get a token
+
+### POST /auth/login
+
+This is the only endpoint that does not require an existing token. Send your email and password as JSON.
+
+```bash
+curl -X POST http://localhost:8080/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "agent1@user",
+    "password": "password"
+  }'
+```
+
+**Response:**
+
+```json
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJ1c3JfdGVzdF9hZ2VudF8xIiwiZW1haWwiOiJhZ2VudDFAdXNlciIsInJvbGVzIjpbIkFHRU5UIl0sInVzZXJUeXBlIjoiRU1QTE9ZRUUiLCJzdGF0dXMiOiJBQ1RJVkUiLCJpYXQiOjE3MDAwMDAwMDAsImV4cCI6MTcwMDAwMzYwMH0.xxx",
+  "refreshToken": "a3f2c1d0-8e4b-4f7a-9c2d-1b5e6f8a0c3d",
+  "tokenType": "Bearer",
+  "expiresIn": 3600,
+  "mustChangePassword": false
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `accessToken` | string | Signed JWT, valid for 3600 seconds (1 hour) |
+| `refreshToken` | string | UUID, valid for 7 days |
+| `tokenType` | string | Always `"Bearer"` |
+| `expiresIn` | number | Access token lifetime in seconds |
+| `mustChangePassword` | boolean | `true` when the account was created with a temporary password |
+
+### JWT token contents
+
+The access token is a signed HS256 JWT. Decode it to inspect the claims:
+
+```json
+{
+  "sub": "usr_test_agent_1",
+  "email": "agent1@user",
+  "roles": ["AGENT"],
+  "userType": "EMPLOYEE",
+  "status": "ACTIVE",
+  "iat": 1700000000,
+  "exp": 1700003600
+}
+```
+
+The gateway extracts `sub` and `roles` from the token and forwards them as `X-Auth-User-Id` and `X-Auth-Roles` headers to downstream services.
+
+## Use the token
+
+Include the access token in the `Authorization` header for all protected requests:
+
+```bash
+curl http://localhost:8080/properties \
+  -H "Authorization: Bearer eyJhbGciOiJIUzI1NiJ9..."
+```
+
+<Warning>
+The gateway returns `401 Unauthorized` if the `Authorization` header is missing, the token is malformed, or the token has expired. Refresh your token before it expires to avoid interruptions.
+</Warning>
+
+## Refresh the token
+
+### POST /auth/refresh
+
+Exchange a valid refresh token for a new access token and a new refresh token. Each refresh call rotates the refresh token — the old one is immediately invalidated.
+
+```bash
+curl -X POST http://localhost:8080/auth/refresh \
+  -H "Content-Type: application/json" \
+  -d '{
+    "refreshToken": "a3f2c1d0-8e4b-4f7a-9c2d-1b5e6f8a0c3d"
+  }'
+```
+
+**Response:** same shape as `/auth/login`.
+
+```json
+{
+  "accessToken": "eyJhbGci...",
+  "refreshToken": "d9e1f2a3-...",
+  "tokenType": "Bearer",
+  "expiresIn": 3600,
+  "mustChangePassword": false
+}
+```
+
+<Note>
+Refresh tokens are valid for **7 days**. If a refresh token has expired or been logged out, you must call `/auth/login` again.
+</Note>
+
+## Logout
+
+### POST /auth/logout
+
+Invalidates the refresh token server-side. The access token remains technically valid until its natural expiration (up to 1 hour), so log out as close to the end of a session as possible.
+
+```bash
+curl -X POST http://localhost:8080/auth/logout \
+  -H "Content-Type: application/json" \
+  -d '{
+    "refreshToken": "a3f2c1d0-8e4b-4f7a-9c2d-1b5e6f8a0c3d"
+  }'
+```
+
+Returns `204 No Content` on success.
+
+## Change password
+
+### POST /auth/change-password
+
+Changes the account password. You must supply the current password along with the new one. This endpoint also clears the `mustChangePassword` and `temporaryPassword` flags.
+
+```bash
+curl -X POST http://localhost:8080/auth/change-password \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "agent1@user",
+    "currentPassword": "password",
+    "newPassword": "MyNewSecurePassword123"
+  }'
+```
+
+Returns `204 No Content` on success.
+
+<Tip>
+If you receive a login response where `mustChangePassword` is `true`, call this endpoint immediately after login. Some parts of the platform may restrict access until the password has been changed.
+</Tip>
+
+## Temporary password flow
+
+When an admin creates a new user, the system sends an email with a temporary password (captured by MailHog in local development). The first login with those credentials returns:
+
+```json
+{
+  "accessToken": "...",
+  "refreshToken": "...",
+  "tokenType": "Bearer",
+  "expiresIn": 3600,
+  "mustChangePassword": true
+}
+```
+
+The user must call `POST /auth/change-password` before proceeding. An admin can resend the temporary credentials with:
+
+```bash
+curl -X POST http://localhost:8080/auth/resend-temp-password \
+  -H "Authorization: Bearer <admin-token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "email": "newuser@example.com"
+  }'
+```
+
+<Note>
+`POST /auth/resend-temp-password` requires the `ADMIN` role. Temporary passwords expire after **5 minutes**.
+</Note>
+
+## Role-based access
+
+The identity-service embeds the user's roles in the JWT. The gateway forwards these roles as the `X-Auth-Roles` header, and individual services enforce access at the method level using `@PreAuthorize`.
+
+| Role | Code | Typical permissions |
+|---|---|---|
+| Administrator | `ADMIN` | Full access — create/update/delete users, properties, roles |
+| Agent | `AGENT` | List and update properties, list users, manage visits |
+| Owner | `OWNER` | View own properties and visit requests |
+| Interested Client | `INTERESTED_CLIENT` | Browse properties, submit visit requests |
+
+**Examples from the source:**
+
+- `POST /users` — requires `ADMIN` or `AGENT`
+- `PUT /users/{id}/role` — requires `ADMIN`
+- `DELETE /users/{id}` — requires `ADMIN`
+- `POST /auth/resend-temp-password` — requires `ADMIN`
+
+Calling a protected endpoint with a token that lacks the required role returns `403 Forbidden`.
+
+## Public endpoints
+
+The following endpoints bypass JWT validation entirely and can be called without a token:
+
+| Endpoint | Method |
+|---|---|
+| `/auth/login` | POST |
+| `/auth/logout` | POST |
+| `/auth/refresh` | POST |
+
+All other routes routed through the gateway apply the `AuthenticationFilter` and require a valid `Authorization: Bearer` header.

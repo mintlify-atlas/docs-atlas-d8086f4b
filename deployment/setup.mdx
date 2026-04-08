@@ -1,0 +1,305 @@
+---
+title: 'Setup & Running'
+description: 'Clone the repository, start the infrastructure, seed the database, and run all eight microservices.'
+---
+
+<Warning>
+  Complete the [Prerequisites](/deployment/prerequisites) page before continuing. MongoDB and MailHog must be running before you start any Spring Boot service.
+</Warning>
+
+<Steps>
+
+<Step title="Clone the repository">
+
+<CodeGroup>
+
+```bash linux / macOS
+git clone https://github.com/OsquiMenacho28/Group-C_Droca-Inmob_Backend.git
+cd Group-C_Droca-Inmob_Backend
+```
+
+```cmd windows cmd
+git clone https://github.com/OsquiMenacho28/Group-C_Droca-Inmob_Backend.git
+cd Group-C_Droca-Inmob_Backend
+```
+
+</CodeGroup>
+
+</Step>
+
+<Step title="Start MongoDB">
+
+Run the Docker command below. It creates a persistent volume so data survives container restarts.
+
+```bash
+docker run --name TD_BD_Inmobiliaria -d -p 27017:27017 \
+  -e MONGO_INITDB_ROOT_USERNAME=admin \
+  -e MONGO_INITDB_ROOT_PASSWORD=admin \
+  -e MONGO_INITDB_DATABASE=inmobiliaria_db \
+  -v mongo_data:/data/db \
+  mongo:7.0
+```
+
+If the container already exists from a previous run, restart it:
+
+```bash
+docker start TD_BD_Inmobiliaria
+```
+
+</Step>
+
+<Step title="Start MailHog">
+
+MailHog captures all outgoing email so you can inspect it in the browser without configuring a real mail server.
+
+```bash
+docker run --name mailhog -d -p 1025:1025 -p 8025:8025 mailhog/mailhog
+```
+
+To restart an existing container:
+
+```bash
+docker start mailhog
+```
+
+The web inbox is available at [http://localhost:8025](http://localhost:8025) once the container is running.
+
+</Step>
+
+<Step title="Seed the database">
+
+The seed script drops all existing collections and repopulates them with roles, permissions, test users, properties, calendar events, and visit requests.
+
+<CodeGroup>
+
+```bash linux / macOS
+cd Utils
+pip install pymongo bcrypt
+python3 "MongoDB Semilla.py"
+```
+
+```cmd windows cmd
+cd Utils
+pip install pymongo bcrypt
+python "MongoDB Semilla.py"
+```
+
+</CodeGroup>
+
+<Note>
+  The script connects using `mongodb://admin:admin@localhost:27017/inmobiliaria_db?authSource=admin`. If you changed the MongoDB credentials, set the `MONGO_URI` environment variable before running the script.
+</Note>
+
+A successful run ends with output similar to:
+
+```
+==================================================
+SEED FINISHED SUCCESSFULLY
+Properties created: 3
+Events created: 1
+Requests created: 1
+Login: admin@admin / admin
+==================================================
+```
+
+</Step>
+
+<Step title="Start all services">
+
+You have two options: start each service manually in a separate terminal, or use the automated launcher.
+
+<AccordionGroup>
+
+<Accordion title="Option A — Manual startup (separate terminals)">
+
+Open **8 terminals** rooted in the repository directory and run one command per terminal in this exact order:
+
+<CodeGroup>
+
+```bash linux / macOS
+# Terminal 1 — Service Registry (start this first)
+cd service-registry
+mvn clean spring-boot:run
+
+# Terminal 2 — API Gateway
+cd api-gateway
+mvn clean spring-boot:run
+
+# Terminal 3 — Identity Service
+cd identity-service
+mvn clean spring-boot:run
+
+# Terminal 4 — Access Control Service
+cd access-control-service
+mvn clean spring-boot:run
+
+# Terminal 5 — Notification Service
+cd notification-service
+mvn clean spring-boot:run
+
+# Terminal 6 — User Service
+cd user-service
+mvn clean spring-boot:run
+
+# Terminal 7 — Property Service
+cd property-service
+mvn clean spring-boot:run
+
+# Terminal 8 — Visit Calendar Service
+cd visit-calendar-service
+mvn clean spring-boot:run
+```
+
+```cmd windows cmd
+REM Terminal 1 — Service Registry (start this first)
+cd service-registry
+mvn clean spring-boot:run
+
+REM Terminal 2 — API Gateway
+cd ..\api-gateway
+mvn clean spring-boot:run
+
+REM Terminal 3 — Identity Service
+cd ..\identity-service
+mvn clean spring-boot:run
+
+REM Terminal 4 — Access Control Service
+cd ..\access-control-service
+mvn clean spring-boot:run
+
+REM Terminal 5 — Notification Service
+cd ..\notification-service
+mvn clean spring-boot:run
+
+REM Terminal 6 — User Service
+cd ..\user-service
+mvn clean spring-boot:run
+
+REM Terminal 7 — Property Service
+cd ..\property-service
+mvn clean spring-boot:run
+
+REM Terminal 8 — Visit Calendar Service
+cd ..\visit-calendar-service
+mvn clean spring-boot:run
+```
+
+</CodeGroup>
+
+<Warning>
+  Always start `service-registry` first and wait for it to print `Started` in its console before launching the remaining services. All other services register with Eureka at startup.
+</Warning>
+
+</Accordion>
+
+<Accordion title="Option B — Automated GUI launcher">
+
+The launcher is a Python/Tkinter GUI that starts all services in the correct order, aggregates their logs into a single console, and lets you start, stop, or restart individual services.
+
+<CodeGroup>
+
+```bash linux / macOS
+cd Utils/services-launcher
+python3 run.py
+```
+
+```cmd windows cmd
+cd Utils\services-launcher
+python run.py
+```
+
+</CodeGroup>
+
+When the window opens:
+
+1. Click **BACKEND FOLDER** and select the repository root (the folder that contains `service-registry/`, `api-gateway/`, etc.).
+2. Click **FRONTEND FOLDER** if you also have the frontend project checked out (optional for backend-only work).
+3. Click **▶▶ Start All** to launch every service in sequence.
+
+<Note>
+  The launcher requires `tkinter`, which is included with the standard Python installer on Windows and macOS. On Linux you may need to install it separately: `sudo apt install python3-tk`.
+</Note>
+
+</Accordion>
+
+</AccordionGroup>
+
+</Step>
+
+<Step title="Verify all services are registered">
+
+Open the Eureka dashboard at [http://localhost:8761](http://localhost:8761).
+
+You should see all eight services listed under **Instances currently registered with Eureka**:
+
+| Service name | Port |
+|---|---|
+| `SERVICE-REGISTRY` | 8761 |
+| `API-GATEWAY` | 8080 |
+| `IDENTITY-SERVICE` | 8081 |
+| `ACCESS-CONTROL-SERVICE` | 8082 |
+| `NOTIFICATION-SERVICE` | 8083 |
+| `USER-SERVICE` | 8084 |
+| `PROPERTY-SERVICE` | 8085 |
+| `VISIT-CALENDAR-SERVICE` | 8086 |
+
+<Tip>
+  Each service takes 30–60 seconds to compile and register on first startup. If a service does not appear in the dashboard after 2 minutes, check its terminal for errors — the most common causes are a missing MongoDB connection or a port conflict.
+</Tip>
+
+</Step>
+
+<Step title="Test authentication">
+
+Send a login request through the API gateway to confirm the full stack is working end-to-end:
+
+```bash
+curl -s -X POST http://localhost:8080/auth/login \
+  -H "Content-Type: application/json" \
+  -d '{"email": "admin@admin", "password": "admin"}' | jq .
+```
+
+A successful response returns an access token and a refresh token:
+
+```json
+{
+  "accessToken": "eyJ...",
+  "refreshToken": "...",
+  "expiresIn": 3600
+}
+```
+
+</Step>
+
+</Steps>
+
+---
+
+## Test users
+
+All test accounts are created by the seed script. The master admin uses a different password from the rest.
+
+### Master admin
+
+| Email | Password |
+|-------|----------|
+| `admin@admin` | `admin` |
+
+### Test accounts (all use password: `password`)
+
+| Role | Email |
+|------|-------|
+| Administrator | `admin1@admin` |
+| Administrator | `admin2@admin` |
+| Agent | `agent1@user` |
+| Agent | `agent2@user` |
+| Owner | `owner1@user` |
+| Owner | `owner2@user` |
+| Client | `client1@user` |
+| Client | `client2@user` |
+| Supervisor | `supervisor1@user` |
+| Viewer | `viewer1@user` |
+
+<Note>
+  These accounts only exist after running the seed script. Re-running the script resets all data, including any changes made through the API.
+</Note>

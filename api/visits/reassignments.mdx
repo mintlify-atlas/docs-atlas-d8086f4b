@@ -1,0 +1,245 @@
+---
+title: "Visit Reassignments"
+description: "Request that another agent take over a scheduled visit, and accept or reject incoming reassignment requests."
+keywords: ["reassignment", "agent", "visit", "handover", "calendar"]
+---
+
+## Overview
+
+An agent who is unable to attend a scheduled visit can request that a colleague take it over. The target agent receives the request and either accepts or rejects it.
+
+When a reassignment is **accepted**, the visit's `agentId` is updated to the target agent. The visit then appears on the target agent's calendar instead of the original agent's.
+
+<Note>
+  The `X-User-Id` header on all reassignment endpoints is injected automatically by the API Gateway after validating the JWT. Client applications should not set this header manually — it will be overwritten by the gateway.
+</Note>
+
+### Reassignment request statuses
+
+| Status     | Meaning                                                        |
+| ---------- | -------------------------------------------------------------- |
+| `PENDING`  | The request has been sent; the target agent has not replied    |
+| `ACCEPTED` | The target agent accepted; the visit was transferred           |
+| `REJECTED` | The target agent rejected the reassignment                     |
+
+---
+
+## POST /api/visits/\{id\}/reassignment
+
+Request that another agent take over a scheduled visit. The requesting agent must be the current owner of the visit.
+
+**Authentication:** JWT required. The `X-User-Id` header is injected by the gateway.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  ID of the visit (`CalendarEvent`) to reassign.
+</ParamField>
+
+### Headers
+
+<ParamField header="X-User-Id" type="string" required>
+  ID of the authenticated agent making the request. Injected by the API Gateway — do not set manually.
+</ParamField>
+
+### Request body
+
+<ParamField body="destinationAgentId" type="string" required>
+  ID of the agent to reassign the visit to.
+</ParamField>
+
+<ParamField body="reason" type="string" required>
+  Reason for requesting the reassignment (e.g., scheduling conflict, illness). Shown to the target agent.
+</ParamField>
+
+### Response
+
+`201 Created` — Returns the newly created `ReassignmentRequest` with `status: PENDING`.
+
+<ResponseField name="id" type="string">Unique identifier of the reassignment request.</ResponseField>
+<ResponseField name="visitId" type="string">ID of the visit being reassigned.</ResponseField>
+<ResponseField name="requestingAgentId" type="string">ID of the agent who initiated the reassignment.</ResponseField>
+<ResponseField name="destinationAgentId" type="string">ID of the agent being asked to take over.</ResponseField>
+<ResponseField name="reason" type="string">The reason provided for the reassignment.</ResponseField>
+<ResponseField name="status" type="string">Current status: `PENDING`, `ACCEPTED`, or `REJECTED`.</ResponseField>
+<ResponseField name="requestedAt" type="string">ISO 8601 datetime when the request was created.</ResponseField>
+<ResponseField name="repliedAt" type="string">ISO 8601 datetime when the target agent replied. `null` while `PENDING`.</ResponseField>
+<ResponseField name="commentReply" type="string">Optional comment left by the target agent when accepting or rejecting.</ResponseField>
+
+### Example: request a reassignment
+
+```bash
+curl -X POST https://api.example.com/api/visits/evt_001/reassignment \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "destinationAgentId": "agent_002",
+    "reason": "I have a medical appointment at the same time and cannot attend."
+  }'
+```
+
+---
+
+## GET /api/reassignments/received
+
+Retrieve all pending reassignment requests addressed to the authenticated agent. Use this to populate the agent's reassignment inbox.
+
+**Authentication:** JWT required. The `X-User-Id` header is injected by the gateway.
+
+### Headers
+
+<ParamField header="X-User-Id" type="string" required>
+  ID of the authenticated agent. Injected by the API Gateway — do not set manually.
+</ParamField>
+
+### Response
+
+Array of `ReassignmentRequest` objects with `status: PENDING` addressed to the authenticated agent.
+
+### Example: view incoming reassignment requests
+
+```bash
+curl https://api.example.com/api/reassignments/received \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## GET /api/reassignments/pending/count
+
+Return the number of pending reassignment requests for the authenticated agent. Designed to drive a notification badge in the sidebar or navigation menu.
+
+**Authentication:** JWT required. The `X-User-Id` header is injected by the gateway.
+
+### Headers
+
+<ParamField header="X-User-Id" type="string" required>
+  ID of the authenticated agent. Injected by the API Gateway — do not set manually.
+</ParamField>
+
+### Response
+
+<ResponseField name="pendientes" type="number" required>
+  Number of reassignment requests currently in `PENDING` status addressed to the authenticated agent.
+</ResponseField>
+
+<Tip>
+  Poll this endpoint periodically (or on page load) to keep the badge count accurate without fetching the full list of requests.
+</Tip>
+
+### Example: get pending count
+
+```bash
+curl https://api.example.com/api/reassignments/pending/count \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## PUT /api/reassignments/\{id\}/reply
+
+Accept or reject an incoming reassignment request. Only the target agent (matching `destinationAgentId` on the request) can reply.
+
+When the request is **accepted**:
+- The `ReassignmentRequest` status is set to `ACCEPTED`.
+- The visit's `agentId` is updated to the target agent.
+- The visit moves to the target agent's calendar.
+
+When the request is **rejected**:
+- The `ReassignmentRequest` status is set to `REJECTED`.
+- The original assignment is unchanged.
+
+**Authentication:** JWT required. The `X-User-Id` header is injected by the gateway.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  ID of the `ReassignmentRequest` to reply to.
+</ParamField>
+
+### Headers
+
+<ParamField header="X-User-Id" type="string" required>
+  ID of the authenticated agent replying to the request. Must match `destinationAgentId`. Injected by the API Gateway.
+</ParamField>
+
+### Request body
+
+<ParamField body="decision" type="string" required>
+  The agent's decision. Must be one of `ACCEPTED` or `REJECTED`.
+</ParamField>
+
+<ParamField body="comment" type="string">
+  Optional explanation for the decision. Particularly useful when rejecting so the requesting agent understands why.
+</ParamField>
+
+### Response
+
+The updated `ReassignmentRequest` with the new `status`, a populated `repliedAt`, and the optional `commentReply`.
+
+### Example: accept a reassignment
+
+```bash
+curl -X PUT https://api.example.com/api/reassignments/reassign_001/reply \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "decision": "ACCEPTED",
+    "comment": "No problem, I can cover this visit."
+  }'
+```
+
+### Example: reject a reassignment
+
+```bash
+curl -X PUT https://api.example.com/api/reassignments/reassign_001/reply \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "decision": "REJECTED",
+    "comment": "I already have three visits that day and cannot take on another."
+  }'
+```
+
+---
+
+## Full flow example
+
+The following sequence shows the complete reassignment lifecycle:
+
+<Steps>
+  <Step title="Request reassignment">
+    Agent A (owner of `evt_001`) sends a reassignment request to Agent B because of a scheduling conflict.
+
+    ```bash
+    curl -X POST https://api.example.com/api/visits/evt_001/reassignment \
+      -H "Authorization: Bearer <agent_a_token>" \
+      -H "Content-Type: application/json" \
+      -d '{"destinationAgentId": "agent_b", "reason": "Scheduling conflict"}'
+    ```
+  </Step>
+
+  <Step title="Agent B views incoming requests">
+    Agent B checks their reassignment inbox and sees the pending request.
+
+    ```bash
+    curl https://api.example.com/api/reassignments/received \
+      -H "Authorization: Bearer <agent_b_token>"
+    ```
+  </Step>
+
+  <Step title="Agent B accepts">
+    Agent B accepts the request. The visit `evt_001` is now assigned to Agent B.
+
+    ```bash
+    curl -X PUT https://api.example.com/api/reassignments/reassign_001/reply \
+      -H "Authorization: Bearer <agent_b_token>" \
+      -H "Content-Type: application/json" \
+      -d '{"decision": "ACCEPTED"}'
+    ```
+  </Step>
+</Steps>
+
+<Warning>
+  Only one active reassignment request per visit is expected at a time. Submitting a second request for a visit that already has a `PENDING` reassignment may result in an error depending on service-level validation.
+</Warning>

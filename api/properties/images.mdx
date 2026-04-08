@@ -1,0 +1,387 @@
+---
+title: 'Property images'
+description: 'Upload, manage, and delete property images stored in MinIO object storage using a presigned URL upload flow.'
+---
+
+Property images are stored in MinIO object storage under the `property-images` bucket. To avoid routing large file uploads through the API server, images are uploaded using a two-step presigned URL flow: you request an upload URL from the API, upload the file directly to MinIO, then confirm the upload so the metadata is recorded on the property.
+
+<Tip>
+  Presigned upload URLs expire after **15 minutes**. Request the URL and complete the upload in the same operation.
+</Tip>
+
+## Endpoints
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `POST` | `/properties/{id}/images/upload-url` | AGENT, ADMIN | Step 1 — get a presigned upload URL |
+| `PUT` | `{uploadUrl}` | — | Step 2 — upload directly to MinIO |
+| `POST` | `/properties/{id}/images/confirm` | AGENT, ADMIN | Step 3 — confirm upload and record metadata |
+| `GET` | `/properties/{id}/images` | JWT | List all images with download URLs |
+| `PUT` | `/properties/{id}/images/{imageId}/primary` | AGENT, ADMIN | Set the primary (featured) image |
+| `POST` | `/properties/{id}/images/reorder` | AGENT, ADMIN | Reorder the image gallery |
+| `DELETE` | `/properties/{id}/images/{imageId}` | AGENT, ADMIN | Delete an image |
+
+---
+
+## Upload flow
+
+<Steps>
+  <Step title="Request a presigned upload URL">
+    Call `POST /properties/{id}/images/upload-url` with the file name, MIME type, and size. The API validates the request and returns a time-limited presigned `PUT` URL pointing directly to MinIO, along with an `objectKey` you will need in step 3.
+  </Step>
+  <Step title="Upload the file directly to MinIO">
+    Send an HTTP `PUT` request to the `uploadUrl` from step 1. Include the raw file bytes in the request body and set the `Content-Type` header to the same MIME type you declared in step 1.
+
+    This request goes **directly to MinIO** — not through the API gateway.
+  </Step>
+  <Step title="Confirm the upload">
+    Call `POST /properties/{id}/images/confirm` with the `objectKey` from step 1. The API verifies the object exists in MinIO, records the image metadata on the property document, and returns the updated property.
+  </Step>
+</Steps>
+
+---
+
+## POST /properties/{id}/images/upload-url
+
+Request a presigned URL for uploading an image to MinIO.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="fileName" type="string" required>
+  The original file name, including extension (e.g., `facade.jpg`).
+</ParamField>
+
+<ParamField body="mimeType" type="string" required>
+  The MIME type of the file (e.g., `image/jpeg`, `image/png`, `image/webp`). You must use this exact value as the `Content-Type` header when uploading to MinIO in step 2.
+</ParamField>
+
+<ParamField body="fileSize" type="number" required>
+  File size in bytes. Must be a positive value.
+</ParamField>
+
+### Response
+
+<ResponseField name="uploadUrl" type="string">
+  Presigned `PUT` URL for direct upload to MinIO. Valid for 15 minutes.
+</ResponseField>
+
+<ResponseField name="objectKey" type="string">
+  The MinIO object key assigned to this file. Save this value — you need it for the confirm step.
+</ResponseField>
+
+<ResponseField name="expiresIn" type="string">
+  URL expiry time in seconds. Always `"900"` (15 minutes).
+</ResponseField>
+
+---
+
+## PUT {uploadUrl}
+
+Upload the image file directly to MinIO using the presigned URL from step 1.
+
+<Warning>
+  This request goes **directly to MinIO**, not through the API. Do not include your JWT in this request.
+</Warning>
+
+### Headers
+
+<ParamField header="Content-Type" type="string" required>
+  Must match the `mimeType` you provided in step 1 (e.g., `image/jpeg`).
+</ParamField>
+
+### Request body
+
+The raw binary file content.
+
+---
+
+## POST /properties/{id}/images/confirm
+
+Confirm a completed upload and attach the image metadata to the property.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="objectKey" type="string" required>
+  The MinIO object key returned by the upload-url step.
+</ParamField>
+
+<ParamField body="originalFileName" type="string">
+  The original file name (e.g., `facade.jpg`).
+</ParamField>
+
+<ParamField body="fileSize" type="number">
+  File size in bytes.
+</ParamField>
+
+<ParamField body="mimeType" type="string">
+  MIME type of the uploaded file.
+</ParamField>
+
+<ParamField body="isPrimary" type="boolean">
+  Set to `true` to mark this as the primary (featured) image. Only one image per property can be primary — setting a new primary automatically unsets the previous one.
+</ParamField>
+
+### Response
+
+Returns the updated [property object](/api/properties/overview#property-object) with the new image recorded in the `images` array.
+
+---
+
+## GET /properties/{id}/images
+
+List all images attached to a property, including temporary presigned download URLs.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Response
+
+Array of image objects:
+
+<ResponseField name="id" type="string">
+  Image identifier.
+</ResponseField>
+
+<ResponseField name="originalFileName" type="string">
+  The original file name.
+</ResponseField>
+
+<ResponseField name="objectKey" type="string">
+  MinIO object key.
+</ResponseField>
+
+<ResponseField name="publicUrl" type="string">
+  Permanent reference URL (for internal use).
+</ResponseField>
+
+<ResponseField name="fileSize" type="number">
+  File size in bytes.
+</ResponseField>
+
+<ResponseField name="mimeType" type="string">
+  MIME type of the image.
+</ResponseField>
+
+<ResponseField name="width" type="integer">
+  Image width in pixels (when available).
+</ResponseField>
+
+<ResponseField name="height" type="integer">
+  Image height in pixels (when available).
+</ResponseField>
+
+<ResponseField name="isPrimary" type="boolean">
+  Whether this is the featured/primary image for the property.
+</ResponseField>
+
+<ResponseField name="displayOrder" type="integer">
+  Position in the image gallery.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Image status: `ACTIVE`, `HIDDEN`, or `PROCESSING`.
+</ResponseField>
+
+<ResponseField name="uploadedAt" type="string">
+  ISO 8601 timestamp of when the image was uploaded.
+</ResponseField>
+
+<ResponseField name="uploadedBy" type="string">
+  User ID of the agent who uploaded the image.
+</ResponseField>
+
+<ResponseField name="temporaryDownloadUrl" type="string">
+  Presigned URL for downloading the image. Valid for 15 minutes.
+</ResponseField>
+
+<ResponseField name="expiresInSeconds" type="integer">
+  Remaining validity of the `temporaryDownloadUrl` in seconds.
+</ResponseField>
+
+---
+
+## PUT /properties/{id}/images/{imageId}/primary
+
+Mark an image as the primary (featured) image for the property. Any previously primary image is automatically unset.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+<ParamField path="imageId" type="string" required>
+  The image identifier.
+</ParamField>
+
+### Response
+
+Returns the updated image object with `isPrimary: true`.
+
+---
+
+## POST /properties/{id}/images/reorder
+
+Set the display order of the property's image gallery.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="imageOrder" type="string[]" required>
+  An ordered array of image IDs representing the desired display sequence. All image IDs belonging to the property must be included.
+</ParamField>
+
+### Response
+
+Returns the full list of image objects in the new order.
+
+---
+
+## DELETE /properties/{id}/images/{imageId}
+
+Delete an image from a property. The object is removed from MinIO and the metadata is removed from the property document.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+<ParamField path="imageId" type="string" required>
+  The image identifier.
+</ParamField>
+
+### Response
+
+`204 No Content` on success.
+
+---
+
+## Examples
+
+<RequestExample>
+
+```bash Step 1 — request upload URL
+curl --request POST \
+  --url https://api.example.com/properties/prop_venta_001/images/upload-url \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "fileName": "facade.jpg",
+    "mimeType": "image/jpeg",
+    "fileSize": 2048000
+  }'
+```
+
+```bash Step 2 — upload directly to MinIO
+curl --request PUT \
+  --url 'https://minio.example.com/property-images/prop_venta_001/facade.jpg?X-Amz-Signature=...' \
+  --header 'Content-Type: image/jpeg' \
+  --data-binary '@/path/to/facade.jpg'
+```
+
+```bash Step 3 — confirm upload
+curl --request POST \
+  --url https://api.example.com/properties/prop_venta_001/images/confirm \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "objectKey": "prop_venta_001/facade.jpg",
+    "originalFileName": "facade.jpg",
+    "fileSize": 2048000,
+    "mimeType": "image/jpeg",
+    "isPrimary": true
+  }'
+```
+
+```bash List images
+curl --request GET \
+  --url https://api.example.com/properties/prop_venta_001/images \
+  --header 'Authorization: Bearer <token>'
+```
+
+```bash Reorder images
+curl --request POST \
+  --url https://api.example.com/properties/prop_venta_001/images/reorder \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "imageOrder": ["img_abc123", "img_def456", "img_ghi789"]
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json Step 1 — upload URL response
+{
+  "uploadUrl": "https://minio.example.com/property-images/prop_venta_001/facade.jpg?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=...",
+  "objectKey": "prop_venta_001/facade.jpg",
+  "expiresIn": "900"
+}
+```
+
+```json GET /images — list response
+[
+  {
+    "id": "img_abc123",
+    "originalFileName": "facade.jpg",
+    "objectKey": "prop_venta_001/facade.jpg",
+    "publicUrl": "https://minio.example.com/property-images/prop_venta_001/facade.jpg",
+    "fileSize": 2048000,
+    "mimeType": "image/jpeg",
+    "width": 1920,
+    "height": 1080,
+    "isPrimary": true,
+    "displayOrder": 0,
+    "status": "ACTIVE",
+    "uploadedAt": "2025-01-15T10:30:00Z",
+    "uploadedBy": "usr_test_agent_1",
+    "temporaryDownloadUrl": "https://minio.example.com/property-images/prop_venta_001/facade.jpg?X-Amz-Expires=900&X-Amz-Signature=...",
+    "expiresInSeconds": 900
+  }
+]
+```
+
+</ResponseExample>

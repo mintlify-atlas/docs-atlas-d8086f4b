@@ -1,0 +1,70 @@
+---
+title: "Introduction"
+description: "Overview of the TD Inmobiliaria backend — a Spring Cloud microservices platform for real-estate management."
+keywords: ["droca inmob", "td inmobiliaria", "microservices", "spring boot", "java", "real estate", "api"]
+---
+
+TD Inmobiliaria is a real-estate management platform built on a **Spring Boot 3 + Java 21** microservices architecture. The backend handles everything from property listings and agent assignments to visit scheduling, JWT authentication, and email notifications — all exposed through a single API Gateway entry point.
+
+## Architecture overview
+
+The system is composed of **8 independent microservices** coordinated through Spring Cloud. Every external request enters through the API Gateway, which validates the JWT before forwarding the request to the appropriate downstream service. Service discovery is handled by a Eureka server, so services locate each other by name rather than hardcoded addresses.
+
+```
+Client → API Gateway (8080) → [Eureka discovery] → Microservice
+                ↑
+         JWT validation
+         (AuthenticationFilter)
+```
+
+## Service directory
+
+| Service | Port | Responsibility |
+|---|---|---|
+| `service-registry` | 8761 | Eureka service discovery dashboard |
+| `api-gateway` | 8080 | Single entry point, JWT validation, routing |
+| `identity-service` | 8081 | Authentication, token generation, user accounts |
+| `access-control-service` | 8082 | Roles, permissions catalog, role assignments |
+| `notification-service` | 8083 | Outbound email notifications via SMTP |
+| `user-service` | 8084 | Person profiles (admins, agents, owners, clients) |
+| `property-service` | 8085 | Property CRUD, price history, agent assignments |
+| `visit-calendar-service` | 8086 | Visit requests, calendar events, scheduling |
+
+The MailHog UI at `http://localhost:8025` captures outbound emails during local development.
+
+## Key capabilities
+
+- **Property management** — full CRUD for properties with operation types (sale, rental, anticretico), price history, and agent assignment tracking.
+- **User and role management** — four built-in roles (ADMIN, AGENT, OWNER, INTERESTED_CLIENT) with a granular permissions catalog.
+- **JWT authentication** — stateless access tokens (1 hour) paired with rotating refresh tokens (7 days), issued by the identity-service and validated at the gateway.
+- **Visit scheduling** — clients request property visits, agents accept or reassign, and calendar events are created automatically.
+- **Email notifications** — new user credentials and visit confirmations are delivered through the notification-service, captured locally by MailHog.
+
+## Technology stack
+
+| Layer | Technology |
+|---|---|
+| Language | Java 21 (Temurin LTS) |
+| Framework | Spring Boot 3.x |
+| Service mesh | Spring Cloud (Gateway, Eureka) |
+| Database | MongoDB 7.0 |
+| Auth | JWT (JJWT library) |
+| Build | Apache Maven 3.8+ |
+| Dev tooling | Python 3.12 (seed scripts, service launcher) |
+
+## Get started
+
+<CardGroup cols={2}>
+  <Card title="Quick Start" icon="rocket" href="/quickstart">
+    Install prerequisites, seed the database, and launch all 8 services.
+  </Card>
+  <Card title="Authentication" icon="lock" href="/authentication">
+    Obtain a JWT, refresh it, and understand role-based access.
+  </Card>
+  <Card title="Architecture overview" icon="diagram-project" href="/architecture/overview">
+    Detailed service interaction diagrams and data flow documentation.
+  </Card>
+  <Card title="Login endpoint" icon="key" href="/api/auth/login">
+    API reference for POST /auth/login.
+  </Card>
+</CardGroup>

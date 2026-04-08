@@ -1,0 +1,597 @@
+---
+title: 'Properties'
+description: 'Create, search, and manage real-estate listings. Each property has a type, operation type, price, status, and can be assigned to an agent and owner.'
+---
+
+Properties are the core resource of the platform. A property represents a real-estate listing — a house, apartment, commercial space, or land parcel — that can be offered for sale, rent, or anticretico (a Bolivian lease modality involving an upfront lump-sum deposit).
+
+Each property tracks its full history: price changes, agent reassignments, and status transitions are all recorded automatically.
+
+## Endpoints
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/properties` | JWT | List and search properties |
+| `GET` | `/properties/{id}` | JWT | Get property by ID |
+| `GET` | `/properties/agent/{agentId}` | JWT | Properties assigned to an agent |
+| `GET` | `/properties/{id}/responsable` | JWT | Get the responsible agent info |
+| `GET` | `/properties/{id}/status-history` | AGENT, ADMIN | Status change history |
+| `POST` | `/properties` | AGENT, ADMIN | Create a property |
+| `PATCH` | `/properties/{id}/assign-owner` | ADMIN | Assign an owner |
+| `PATCH` | `/properties/{id}/assign-agent` | ADMIN | Reassign the responsible agent |
+| `PATCH` | `/properties/{id}/price` | ADMIN | Update price |
+| `PATCH` | `/properties/{id}/status` | AGENT, ADMIN | Update status |
+| `PATCH` | `/properties/{id}/operation-type` | AGENT, ADMIN | Change operation type |
+| `DELETE` | `/properties/{id}` | ADMIN | Soft-delete a property |
+
+---
+
+## GET /properties
+
+List and search properties with optional filters and pagination.
+
+<Note>
+  A valid JWT is required. Results are scoped by the caller's role — agents see their own listings, admins see all.
+</Note>
+
+### Query parameters
+
+<ParamField query="title" type="string">
+  Filter by title using a partial, case-insensitive match.
+</ParamField>
+
+<ParamField query="type" type="string">
+  Filter by property type. One of: `CASA`, `APARTAMENTO`, `LOCAL`, `TERRENO`.
+</ParamField>
+
+<ParamField query="status" type="string">
+  Filter by current status. One of: `DISPONIBLE`, `RESERVADO`, `EN_NEGOCIACION`, `VENDIDO`, `ELIMINADO`.
+</ParamField>
+
+<ParamField query="operationType" type="string">
+  Filter by operation type. One of: `VENTA`, `ALQUILER`, `ANTICRETICO`.
+</ParamField>
+
+<ParamField query="minPrice" type="number">
+  Minimum price (inclusive).
+</ParamField>
+
+<ParamField query="maxPrice" type="number">
+  Maximum price (inclusive).
+</ParamField>
+
+<ParamField query="agentId" type="string">
+  Filter properties assigned to a specific agent ID.
+</ParamField>
+
+<ParamField query="sortBy" type="string" default="price">
+  Field to sort results by.
+</ParamField>
+
+<ParamField query="sortOrder" type="string" default="ASC">
+  Sort direction. One of: `ASC`, `DESC`.
+</ParamField>
+
+<ParamField query="page" type="integer" default="0">
+  Page number, zero-indexed.
+</ParamField>
+
+<ParamField query="pageSize" type="integer" default="9">
+  Number of results per page.
+</ParamField>
+
+### Response
+
+<ResponseField name="content" type="object[]">
+  Array of property objects for the current page. See [property object](#property-object) for field details.
+</ResponseField>
+
+<ResponseField name="totalElements" type="number">
+  Total number of properties matching the filters.
+</ResponseField>
+
+<ResponseField name="totalPages" type="number">
+  Total number of pages.
+</ResponseField>
+
+<ResponseField name="page" type="number">
+  Current page number (zero-indexed).
+</ResponseField>
+
+<ResponseField name="pageSize" type="number">
+  Number of results per page.
+</ResponseField>
+
+---
+
+## GET /properties/{id}
+
+Retrieve the full details of a single property.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Response
+
+Returns a [property object](#property-object).
+
+---
+
+## GET /properties/agent/{agentId}
+
+Returns all non-deleted properties currently assigned to the given agent.
+
+### Path parameters
+
+<ParamField path="agentId" type="string" required>
+  The agent's user ID.
+</ParamField>
+
+### Response
+
+Array of [property objects](#property-object).
+
+---
+
+## GET /properties/{id}/responsable
+
+Returns information about the agent currently responsible for the property.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Response
+
+<ResponseField name="agentId" type="string">
+  The responsible agent's user ID.
+</ResponseField>
+
+<ResponseField name="agentName" type="string">
+  The agent's full name.
+</ResponseField>
+
+<ResponseField name="agentEmail" type="string">
+  The agent's email address.
+</ResponseField>
+
+---
+
+## GET /properties/{id}/status-history
+
+Returns the full log of status transitions for a property.
+
+<Info>
+  Requires `ADMIN` or `AGENT` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Response
+
+Array of status history entries:
+
+<ResponseField name="oldStatus" type="string">
+  The status before the change.
+</ResponseField>
+
+<ResponseField name="newStatus" type="string">
+  The status after the change.
+</ResponseField>
+
+<ResponseField name="changedAt" type="string">
+  ISO 8601 timestamp of when the change occurred.
+</ResponseField>
+
+<ResponseField name="changedBy" type="string">
+  User ID of the person who made the change.
+</ResponseField>
+
+---
+
+## POST /properties
+
+Create a new property listing.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role. The caller's user ID is read from the `X-Auth-User-Id` header and recorded as the creator.
+</Info>
+
+### Request body
+
+<ParamField body="title" type="string" required>
+  Property title. Used for search and display.
+</ParamField>
+
+<ParamField body="address" type="string" required>
+  Full street address.
+</ParamField>
+
+<ParamField body="price" type="number" required>
+  Listing price. Must be greater than zero. Represents the sale price (VENTA), monthly rent (ALQUILER), or anticretico deposit (ANTICRETICO).
+</ParamField>
+
+<ParamField body="type" type="string" required>
+  Property type. One of: `CASA`, `APARTAMENTO`, `LOCAL`, `TERRENO`.
+</ParamField>
+
+<ParamField body="operationType" type="string" required>
+  Operation type. One of: `VENTA`, `ALQUILER`, `ANTICRETICO`.
+</ParamField>
+
+<ParamField body="m2" type="number" required>
+  Surface area in square meters. Must be a positive number.
+</ParamField>
+
+<ParamField body="rooms" type="integer" required>
+  Number of rooms. Must be zero or greater.
+</ParamField>
+
+<ParamField body="ownerId" type="string">
+  The person ID of the property owner. Can be assigned later via [PATCH /properties/{id}/assign-owner](#patch-properties-id-assign-owner).
+</ParamField>
+
+<ParamField body="accessPolicy" type="string[]">
+  Roles that can access this property's documents. Defaults to `["ROLE_AGENT", "ROLE_ADMIN"]`.
+</ParamField>
+
+### Response
+
+Returns the created [property object](#property-object) with its generated `_id`.
+
+---
+
+## PATCH /properties/{id}/assign-owner
+
+Assign or change the owner of a property.
+
+<Info>
+  Requires `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="ownerId" type="string" required>
+  The person ID of the new owner.
+</ParamField>
+
+### Response
+
+Returns the updated [property object](#property-object).
+
+---
+
+## PATCH /properties/{id}/assign-agent
+
+Reassign the responsible agent for a property. The previous agent is recorded in `assignmentHistory`.
+
+<Info>
+  Requires `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="agentId" type="string" required>
+  The user ID of the new agent.
+</ParamField>
+
+### Response
+
+Returns the updated [property object](#property-object).
+
+---
+
+## PATCH /properties/{id}/price
+
+Update the listing price. The old and new prices are recorded in `priceHistory`.
+
+<Info>
+  Requires `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="newPrice" type="number" required>
+  The new listing price. Must be greater than zero.
+</ParamField>
+
+### Response
+
+Returns the updated [property object](#property-object).
+
+---
+
+## PATCH /properties/{id}/status
+
+Update the status of a property.
+
+<Info>
+  Requires `AGENT` or `ADMIN` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="status" type="string" required>
+  The new status. One of: `DISPONIBLE`, `RESERVADO`, `EN_NEGOCIACION`, `VENDIDO`, `ELIMINADO`.
+</ParamField>
+
+### Response
+
+Returns the updated [property object](#property-object).
+
+---
+
+## PATCH /properties/{id}/operation-type
+
+Change the operation type of a property (for example, switching from sale to rental).
+
+<Info>
+  Requires `ADMIN` or `AGENT` role.
+</Info>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Request body
+
+<ParamField body="operationType" type="string" required>
+  The new operation type. One of: `VENTA`, `ALQUILER`, `ANTICRETICO`.
+</ParamField>
+
+### Response
+
+Returns the updated [property object](#property-object).
+
+---
+
+## DELETE /properties/{id}
+
+Soft-delete a property. The record is not removed from the database — `deleted` is set to `true` and the property is excluded from normal listings.
+
+<Warning>
+  This action is irreversible through the API. Requires `ADMIN` role.
+</Warning>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The property's MongoDB `_id`.
+</ParamField>
+
+### Response
+
+`204 No Content` on success.
+
+---
+
+## Property object
+
+<ResponseField name="id" type="string">
+  MongoDB document ID.
+</ResponseField>
+
+<ResponseField name="title" type="string">
+  Property title.
+</ResponseField>
+
+<ResponseField name="address" type="string">
+  Street address.
+</ResponseField>
+
+<ResponseField name="price" type="number">
+  Current listing price.
+</ResponseField>
+
+<ResponseField name="type" type="string">
+  Property type: `CASA`, `APARTAMENTO`, `LOCAL`, or `TERRENO`.
+</ResponseField>
+
+<ResponseField name="operationType" type="string">
+  Operation type: `VENTA`, `ALQUILER`, or `ANTICRETICO`.
+</ResponseField>
+
+<ResponseField name="m2" type="number">
+  Surface area in square meters.
+</ResponseField>
+
+<ResponseField name="rooms" type="integer">
+  Number of rooms.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Current listing status: `DISPONIBLE`, `RESERVADO`, `EN_NEGOCIACION`, `VENDIDO`, or `ELIMINADO`.
+</ResponseField>
+
+<ResponseField name="assignedAgentId" type="string">
+  User ID of the agent currently responsible for this property.
+</ResponseField>
+
+<ResponseField name="ownerId" type="string">
+  Person ID of the property owner.
+</ResponseField>
+
+<ResponseField name="imageUrls" type="string[]">
+  List of image URLs attached to this property.
+</ResponseField>
+
+<ResponseField name="deleted" type="boolean">
+  Whether the property has been soft-deleted.
+</ResponseField>
+
+<ResponseField name="priceHistory" type="object[]">
+  Log of price changes.
+
+  <Expandable title="priceHistory entry">
+    <ResponseField name="oldPrice" type="number">Previous price.</ResponseField>
+    <ResponseField name="newPrice" type="number">Updated price.</ResponseField>
+    <ResponseField name="changedAt" type="string">ISO 8601 timestamp.</ResponseField>
+    <ResponseField name="changedBy" type="string">User ID of the admin who changed the price.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="assignmentHistory" type="object[]">
+  Log of agent assignments.
+
+  <Expandable title="assignmentHistory entry">
+    <ResponseField name="agentId" type="string">Agent user ID.</ResponseField>
+    <ResponseField name="assignedAt" type="string">ISO 8601 timestamp.</ResponseField>
+    <ResponseField name="assignedBy" type="string">User ID of the admin who made the assignment.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="statusHistory" type="object[]">
+  Log of status changes.
+
+  <Expandable title="statusHistory entry">
+    <ResponseField name="oldStatus" type="string">Previous status.</ResponseField>
+    <ResponseField name="newStatus" type="string">New status.</ResponseField>
+    <ResponseField name="changedAt" type="string">ISO 8601 timestamp.</ResponseField>
+    <ResponseField name="changedBy" type="string">User ID of who changed the status.</ResponseField>
+  </Expandable>
+</ResponseField>
+
+<ResponseField name="accessPolicy" type="string[]">
+  Roles allowed to access this property's documents (e.g., `["ROLE_AGENT", "ROLE_ADMIN"]`).
+</ResponseField>
+
+<ResponseField name="createdAt" type="string">
+  ISO 8601 creation timestamp.
+</ResponseField>
+
+<ResponseField name="updatedAt" type="string">
+  ISO 8601 last-updated timestamp.
+</ResponseField>
+
+---
+
+## Examples
+
+<RequestExample>
+
+```bash List properties with filters
+curl --request GET \
+  --url 'https://api.example.com/properties?type=CASA&operationType=VENTA&minPrice=100000&maxPrice=300000&sortBy=price&sortOrder=ASC&page=0&pageSize=9' \
+  --header 'Authorization: Bearer <token>'
+```
+
+```bash Create a property
+curl --request POST \
+  --url https://api.example.com/properties \
+  --header 'Authorization: Bearer <token>' \
+  --header 'Content-Type: application/json' \
+  --header 'X-Auth-User-Id: usr_test_agent_1' \
+  --data '{
+    "title": "Casa de Lujo Zona Sur",
+    "address": "Av. Principal 123",
+    "price": 250000,
+    "type": "CASA",
+    "operationType": "VENTA",
+    "m2": 300,
+    "rooms": 4,
+    "ownerId": "person_usr_test_owner_1"
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK — paginated list
+{
+  "content": [
+    {
+      "id": "prop_venta_001",
+      "title": "Casa de Lujo Zona Sur",
+      "address": "Av. Principal 123",
+      "price": 250000.0,
+      "type": "CASA",
+      "operationType": "VENTA",
+      "m2": 300.0,
+      "rooms": 4,
+      "status": "DISPONIBLE",
+      "assignedAgentId": "usr_test_agent_1",
+      "ownerId": "usr_test_owner_1",
+      "imageUrls": [],
+      "deleted": false,
+      "priceHistory": [],
+      "assignmentHistory": [
+        {
+          "agentId": "usr_test_agent_1",
+          "assignedAt": "2025-01-15T10:00:00Z",
+          "assignedBy": "system"
+        }
+      ],
+      "statusHistory": [],
+      "accessPolicy": ["ROLE_AGENT", "ROLE_ADMIN"],
+      "createdAt": "2025-01-15T10:00:00Z",
+      "updatedAt": "2025-01-15T10:00:00Z"
+    }
+  ],
+  "totalElements": 1,
+  "totalPages": 1,
+  "page": 0,
+  "pageSize": 9
+}
+```
+
+```json 201 Created — new property
+{
+  "id": "prop_venta_001",
+  "title": "Casa de Lujo Zona Sur",
+  "address": "Av. Principal 123",
+  "price": 250000.0,
+  "type": "CASA",
+  "operationType": "VENTA",
+  "m2": 300.0,
+  "rooms": 4,
+  "status": "DISPONIBLE",
+  "assignedAgentId": "usr_test_agent_1",
+  "ownerId": "person_usr_test_owner_1",
+  "imageUrls": [],
+  "deleted": false,
+  "priceHistory": [],
+  "assignmentHistory": [],
+  "statusHistory": [],
+  "accessPolicy": ["ROLE_AGENT", "ROLE_ADMIN"],
+  "createdAt": "2025-01-15T10:00:00Z",
+  "updatedAt": "2025-01-15T10:00:00Z"
+}
+```
+
+</ResponseExample>

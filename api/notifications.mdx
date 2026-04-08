@@ -1,0 +1,162 @@
+---
+title: 'Notifications'
+description: 'The notification-service sends transactional emails and logs every send attempt.'
+---
+
+The **notification-service** handles all outbound email for the platform. At present it supports one email type: temporary credentials delivered to newly created users. All send attempts — successful or failed — are recorded in the `email_logs` MongoDB collection.
+
+<Info>
+  The endpoints on this service are for **internal service-to-service use only**. They are called automatically by the identity-service during user creation when `sendTemporaryCredentials: true` is set. External API clients should not call these endpoints directly.
+</Info>
+
+## How it works
+
+<Steps>
+  <Step title="User creation triggers an email">
+    When the identity-service creates a user with `sendTemporaryCredentials: true`, it generates a temporary password and calls `POST /notifications/credentials` on the notification-service via an internal HTTP request.
+  </Step>
+  <Step title="Notification-service sends the email">
+    The service builds the plain-text email body, addresses it via JavaMail, and dispatches it through the configured SMTP server (MailHog in development).
+  </Step>
+  <Step title="Result is logged">
+    Regardless of success or failure, the service writes a record to the `email_logs` collection with the recipient, subject, body, status (`SENT` or `FAILED`), and a timestamp.
+  </Step>
+</Steps>
+
+---
+
+## POST /notifications/credentials
+
+Sends a temporary-credentials email to a new user.
+
+<Info>
+  This endpoint is for internal service calls. The identity-service passes an `X-Service-Name` header to identify itself as the caller. Do not call this endpoint from external clients or the frontend.
+</Info>
+
+### Request body
+
+<ParamField body="to" type="string" required>
+  Recipient email address. Must be a valid email format. Example: `"carlos.rodriguez@inmob.com"`.
+</ParamField>
+
+<ParamField body="fullName" type="string" required>
+  Recipient's full name, used to personalise the greeting in the email body. Example: `"Carlos Rodríguez"`.
+</ParamField>
+
+<ParamField body="temporaryPassword" type="string" required>
+  The system-generated temporary password to include in the email body. The recipient must change this password on first login.
+</ParamField>
+
+### Response
+
+<ResponseField name="message" type="string">
+  Confirmation message. Example: `"Email sent successfully"`.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Send result: `SENT` or `FAILED`.
+</ResponseField>
+
+| Status | Reason |
+|--------|--------|
+| `200 OK` | Email dispatched and logged with status `SENT`. |
+| `500 Internal Server Error` | SMTP server unavailable or send failed. The attempt is still logged with status `FAILED`. |
+
+### Email content
+
+The credentials email contains the following information:
+
+- A personalised greeting using the recipient's full name.
+- The recipient's login email (username).
+- The temporary password.
+- A notice that **the password expires in 5 minutes** and must be changed on first login.
+
+<Warning>
+  Temporary passwords expire in **5 minutes**. If the user does not log in and change the password within that window, an administrator must reset it manually.
+</Warning>
+
+<RequestExample>
+
+```bash cURL
+curl --request POST \
+  --url https://api.example.com/notifications/credentials \
+  --header 'Content-Type: application/json' \
+  --header 'X-Service-Name: identity-service' \
+  --data '{
+    "to": "carlos.rodriguez@inmob.com",
+    "fullName": "Carlos Rodríguez",
+    "temporaryPassword": "Tmp#4821xZ"
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+{
+  "message": "Email sent successfully",
+  "status": "SENT"
+}
+```
+
+```json 500 Internal Server Error
+{
+  "message": "Failed to send email to carlos.rodriguez@inmob.com",
+  "status": "FAILED"
+}
+```
+
+</ResponseExample>
+
+---
+
+## EmailLog object
+
+Every send attempt writes a document to the `email_logs` collection. These logs are useful for debugging delivery issues in development and auditing in production.
+
+<ResponseField name="id" type="string">
+  MongoDB document `_id`.
+</ResponseField>
+
+<ResponseField name="to" type="string">
+  Recipient email address.
+</ResponseField>
+
+<ResponseField name="subject" type="string">
+  Email subject line. For credentials emails this is `"Credenciales temporales de acceso"`.
+</ResponseField>
+
+<ResponseField name="body" type="string">
+  Full plain-text email body as sent.
+</ResponseField>
+
+<ResponseField name="status" type="string">
+  Outcome of the send attempt: `SENT` or `FAILED`.
+</ResponseField>
+
+<ResponseField name="errorMessage" type="string">
+  Error details if the send failed. `null` on successful sends.
+</ResponseField>
+
+<ResponseField name="createdAt" type="string">
+  ISO 8601 timestamp of when the send was attempted.
+</ResponseField>
+
+---
+
+## Development setup
+
+In development, all outbound email is intercepted by **MailHog** — no real email is delivered.
+
+<Tip>
+  Open [http://localhost:8025](http://localhost:8025) in your browser to view all emails captured by MailHog. This is the fastest way to verify that the credentials email was sent correctly after creating a user.
+</Tip>
+
+| Setting | Value |
+|---------|-------|
+| SMTP host | `localhost` |
+| SMTP port | `1025` |
+| Web UI | `http://localhost:8025` |
+
+The `from` address is configured via the `app.mail.from` property in the service's `application.yml`. All emails are sent as plain text (not HTML) using Spring's `SimpleMailMessage`.

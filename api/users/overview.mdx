@@ -1,0 +1,474 @@
+---
+title: 'Users'
+description: 'Manage authentication credentials for all platform users via the identity-service.'
+---
+
+The `/users` endpoints are served by the **identity-service**. Each user holds authentication credentials (email, hashed password, roles, and status). When a user is created here, the identity-service automatically creates a corresponding person profile in the **user-service** via an internal Feign call.
+
+<Info>
+  Most endpoints require the `ADMIN` or `AGENT` role. Destructive operations (update, deactivate, delete, role assignment) are restricted to `ADMIN` only.
+</Info>
+
+---
+
+## List all users
+
+<Warning>
+  Requires role: `ADMIN` or `AGENT`
+</Warning>
+
+**`GET /users`**
+
+Returns all registered users. Agents can call this endpoint to populate user-selection dropdowns in the frontend.
+
+### Response
+
+<ResponseField name="[]" type="object[]">
+  Array of user objects.
+
+  <Expandable title="User object fields">
+    <ResponseField name="id" type="string">
+      MongoDB document `_id`. Example: `"usr_test_admin"`.
+    </ResponseField>
+    <ResponseField name="firstName" type="string">
+      User's first name.
+    </ResponseField>
+    <ResponseField name="lastName" type="string">
+      User's last name.
+    </ResponseField>
+    <ResponseField name="fullName" type="string">
+      Concatenation of `firstName` and `lastName`.
+    </ResponseField>
+    <ResponseField name="email" type="string">
+      User's email address (original case as stored).
+    </ResponseField>
+    <ResponseField name="userType" type="string">
+      One of: `ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT`.
+    </ResponseField>
+    <ResponseField name="status" type="string">
+      Account status. One of: `ACTIVE`, `INACTIVE`, `LOCKED`, `TERMINATED`.
+    </ResponseField>
+    <ResponseField name="temporaryPassword" type="boolean">
+      `true` when the user's current password is a system-generated temporary password.
+    </ResponseField>
+    <ResponseField name="temporaryPasswordExpiresAt" type="string">
+      ISO-8601 timestamp for temporary password expiry. `null` if not applicable.
+    </ResponseField>
+    <ResponseField name="mustChangePassword" type="boolean">
+      `true` when the user must change their password on next login.
+    </ResponseField>
+    <ResponseField name="primaryRoleIds" type="string[]">
+      Array of role document IDs assigned to the user.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url https://api.example.com/users \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+[
+  {
+    "id": "usr_test_admin",
+    "firstName": "Admin",
+    "lastName": "System",
+    "fullName": "Admin System",
+    "email": "admin@admin",
+    "userType": "ADMIN",
+    "status": "ACTIVE",
+    "temporaryPassword": false,
+    "temporaryPasswordExpiresAt": null,
+    "mustChangePassword": false,
+    "primaryRoleIds": ["rol_admin"]
+  },
+  {
+    "id": "usr_test_agent_1",
+    "firstName": "John",
+    "lastName": "Doe",
+    "fullName": "John Doe",
+    "email": "agent1@user",
+    "userType": "EMPLOYEE",
+    "status": "ACTIVE",
+    "temporaryPassword": false,
+    "temporaryPasswordExpiresAt": null,
+    "mustChangePassword": false,
+    "primaryRoleIds": ["rol_agent"]
+  }
+]
+```
+
+</ResponseExample>
+
+---
+
+## Create a user
+
+<Warning>
+  Requires role: `ADMIN` or `AGENT`
+</Warning>
+
+**`POST /users`**
+
+Creates a new user account in the identity-service. After persisting the user, the identity-service calls the user-service internally to create the matching person profile. You do **not** need to call `POST /persons` separately.
+
+### Request body
+
+<ParamField body="firstName" type="string" required>
+  User's first name.
+</ParamField>
+
+<ParamField body="lastName" type="string" required>
+  User's last name.
+</ParamField>
+
+<ParamField body="email" type="string" required>
+  User's email address. Must be a valid email format. Stored case-sensitively but matched case-insensitively.
+</ParamField>
+
+<ParamField body="userType" type="string" required>
+  The type of user to create. One of: `ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT`. Controls which person profile subtype is created in the user-service.
+</ParamField>
+
+<ParamField body="roleIds" type="string[]" required>
+  Array of role document IDs to assign to the user. Must contain at least one entry.
+</ParamField>
+
+<ParamField body="birthDate" type="string" required>
+  ISO-8601 date string (`YYYY-MM-DD`). Example: `"1990-01-01"`.
+</ParamField>
+
+<ParamField body="phone" type="string" required>
+  User's contact phone number.
+</ParamField>
+
+<ParamField body="sendTemporaryCredentials" type="boolean">
+  When `true`, the service generates a temporary password and sends it to the user's email via the notification-service. The user will be required to change the password on first login.
+</ParamField>
+
+<ParamField body="department" type="string">
+  Employee-specific. Department name (e.g., `"Ventas"`, `"Alquileres"`). Ignored for non-EMPLOYEE types.
+</ParamField>
+
+<ParamField body="position" type="string">
+  Employee-specific. Job title or position (e.g., `"Agent"`). Ignored for non-EMPLOYEE types.
+</ParamField>
+
+<ParamField body="hireDate" type="string">
+  Employee-specific. ISO-8601 date string for the employee's hire date. Ignored for non-EMPLOYEE types.
+</ParamField>
+
+<ParamField body="taxId" type="string">
+  Owner-specific. Tax identification number (e.g., `"NIT-111"`). Ignored for non-OWNER types.
+</ParamField>
+
+<ParamField body="preferredContactMethod" type="string">
+  Interested-client-specific. Preferred method of contact (e.g., `"EMAIL"`, `"PHONE"`). Ignored for non-INTERESTED_CLIENT types.
+</ParamField>
+
+<ParamField body="budget" type="string">
+  Interested-client-specific. Client's budget as a string (e.g., `"150000"`). Ignored for non-INTERESTED_CLIENT types.
+</ParamField>
+
+<ParamField body="preferredZone" type="string">
+  Interested-client-specific. Preferred geographic area (e.g., `"Zona Sur"`).
+</ParamField>
+
+<ParamField body="preferredPropertyType" type="string">
+  Interested-client-specific. Preferred property category (e.g., `"CASA"`, `"APARTAMENTO"`, `"LOCAL"`).
+</ParamField>
+
+<ParamField body="preferredRooms" type="number">
+  Interested-client-specific. Preferred number of rooms.
+</ParamField>
+
+<ParamField body="assignedAgentId" type="string">
+  Interested-client-specific. The `id` of the agent to assign this client to. Only relevant when `userType` is `INTERESTED_CLIENT`.
+</ParamField>
+
+### Response
+
+Returns the created user object (same shape as the items in `GET /users`). HTTP status `201 Created`.
+
+<RequestExample>
+
+```bash cURL — create an employee
+curl --request POST \
+  --url https://api.example.com/users \
+  --header 'Authorization: Bearer <accessToken>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "firstName": "Carlos",
+    "lastName": "Rodríguez",
+    "email": "carlos.rodriguez@inmob.com",
+    "userType": "EMPLOYEE",
+    "roleIds": ["rol_agent"],
+    "birthDate": "1992-05-14",
+    "phone": "591-70011223",
+    "sendTemporaryCredentials": true,
+    "department": "Ventas",
+    "position": "Agent"
+  }'
+```
+
+```bash cURL — create an interested client
+curl --request POST \
+  --url https://api.example.com/users \
+  --header 'Authorization: Bearer <accessToken>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "firstName": "Laura",
+    "lastName": "Méndez",
+    "email": "laura.mendez@example.com",
+    "userType": "INTERESTED_CLIENT",
+    "roleIds": ["rol_interested_client"],
+    "birthDate": "1988-11-30",
+    "phone": "591-76543210",
+    "sendTemporaryCredentials": true,
+    "budget": "200000",
+    "preferredContactMethod": "EMAIL",
+    "preferredZone": "Zona Norte",
+    "preferredPropertyType": "APARTAMENTO",
+    "preferredRooms": 3,
+    "assignedAgentId": "usr_test_agent_1"
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 201 Created
+{
+  "id": "664abc1234567890ab",
+  "firstName": "Carlos",
+  "lastName": "Rodríguez",
+  "fullName": "Carlos Rodríguez",
+  "email": "carlos.rodriguez@inmob.com",
+  "userType": "EMPLOYEE",
+  "status": "ACTIVE",
+  "temporaryPassword": true,
+  "temporaryPasswordExpiresAt": "2026-04-15T00:00:00Z",
+  "mustChangePassword": true,
+  "primaryRoleIds": ["rol_agent"]
+}
+```
+
+</ResponseExample>
+
+---
+
+## Get user by ID
+
+<Warning>
+  Requires role: `ADMIN` or `AGENT`
+</Warning>
+
+**`GET /users/{id}`**
+
+Returns a single user by their MongoDB document `_id`.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The user's `_id` in the `users` collection.
+</ParamField>
+
+### Response
+
+Returns a single user object. See the [user object fields](#response) described under List all users.
+
+| Status | Reason |
+|--------|--------|
+| `404 Not Found` | No user exists with the given ID. |
+
+---
+
+## Update a user
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+**`PUT /users/{id}`**
+
+Updates profile fields on an existing user. Only the fields you include in the request body are changed; omitted fields remain unchanged.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the user to update.
+</ParamField>
+
+### Request body
+
+<ParamField body="firstName" type="string">
+  New first name.
+</ParamField>
+
+<ParamField body="lastName" type="string">
+  New last name.
+</ParamField>
+
+<ParamField body="userType" type="string">
+  New user type. One of: `ADMIN`, `EMPLOYEE`, `OWNER`, `INTERESTED_CLIENT`.
+</ParamField>
+
+<ParamField body="birthDate" type="string">
+  Updated birth date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField body="phone" type="string">
+  Updated phone number.
+</ParamField>
+
+<ParamField body="department" type="string">
+  Employee-specific. Updated department.
+</ParamField>
+
+<ParamField body="position" type="string">
+  Employee-specific. Updated position/title.
+</ParamField>
+
+<ParamField body="hireDate" type="string">
+  Employee-specific. Updated hire date (`YYYY-MM-DD`).
+</ParamField>
+
+<ParamField body="taxId" type="string">
+  Owner-specific. Updated tax ID.
+</ParamField>
+
+<ParamField body="preferredContactMethod" type="string">
+  Interested-client-specific. Updated contact preference.
+</ParamField>
+
+<ParamField body="budget" type="string">
+  Interested-client-specific. Updated budget.
+</ParamField>
+
+### Response
+
+Returns the updated user object.
+
+---
+
+## Assign roles
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+**`PUT /users/{id}/role`**
+
+Replaces the user's current role assignments with the supplied list.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the user to update.
+</ParamField>
+
+### Request body
+
+<ParamField body="roleIds" type="string[]" required>
+  Array of role document IDs to assign. Must contain at least one entry. This replaces all existing role assignments.
+</ParamField>
+
+### Response
+
+Returns the updated user object with the new `primaryRoleIds`.
+
+<RequestExample>
+
+```bash cURL
+curl --request PUT \
+  --url https://api.example.com/users/664abc1234567890ab/role \
+  --header 'Authorization: Bearer <accessToken>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "roleIds": ["rol_admin"]
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+{
+  "id": "664abc1234567890ab",
+  "firstName": "Carlos",
+  "lastName": "Rodríguez",
+  "fullName": "Carlos Rodríguez",
+  "email": "carlos.rodriguez@inmob.com",
+  "userType": "EMPLOYEE",
+  "status": "ACTIVE",
+  "temporaryPassword": false,
+  "temporaryPasswordExpiresAt": null,
+  "mustChangePassword": false,
+  "primaryRoleIds": ["rol_admin"]
+}
+```
+
+</ResponseExample>
+
+---
+
+## Deactivate a user
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+**`PUT /users/{id}/deactivate`**
+
+Sets the user's `status` to `INACTIVE`. The user can no longer log in but their data is preserved.
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the user to deactivate.
+</ParamField>
+
+### Response
+
+Returns the updated user object with `status: "INACTIVE"`.
+
+---
+
+## Delete a user
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+**`DELETE /users/{id}`**
+
+Permanently deletes a user from the identity-service. This operation also cascades a deletion of the corresponding person profile in the user-service (called internally via Feign). **This action cannot be undone.**
+
+<Warning>
+  Deletion is permanent and cascades to the person profile. Consider using [deactivate](#deactivate-a-user) instead if you want to preserve audit history.
+</Warning>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the user to delete.
+</ParamField>
+
+### Response
+
+Returns `204 No Content` on success.
+
+| Status | Reason |
+|--------|--------|
+| `204 No Content` | User and person profile successfully deleted. |
+| `404 Not Found` | No user exists with the given ID. |

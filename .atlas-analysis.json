@@ -1,0 +1,149 @@
+{
+  "projectType": "api-service",
+  "projectName": "Droca Inmob Backend",
+  "projectDescription": "A Spring Cloud microservices backend for a real-estate management platform, handling properties, users, authentication, visit scheduling, and notifications via a unified API Gateway.",
+  "theme": "luma",
+  "primaryColor": "#de9924",
+  "lightColor": "#364e6f",
+  "darkColor": "#b2c0cf",
+  "navigation": {
+    "tabs": [
+      {
+        "tab": "Documentation",
+        "groups": [
+          {
+            "group": "Get Started",
+            "pages": [
+              "introduction",
+              "quickstart",
+              "authentication"
+            ]
+          },
+          {
+            "group": "Architecture",
+            "pages": [
+              "architecture/overview",
+              "architecture/services",
+              "architecture/data-model"
+            ]
+          },
+          {
+            "group": "Deployment",
+            "pages": [
+              "deployment/prerequisites",
+              "deployment/setup",
+              "deployment/configuration"
+            ]
+          },
+          {
+            "group": "Guides",
+            "pages": [
+              "guides/user-management",
+              "guides/property-management",
+              "guides/visit-scheduling",
+              "guides/roles-permissions"
+            ]
+          }
+        ]
+      },
+      {
+        "tab": "API Reference",
+        "groups": [
+          {
+            "group": "Authentication",
+            "pages": [
+              "api/auth/login",
+              "api/auth/refresh",
+              "api/auth/change-password"
+            ]
+          },
+          {
+            "group": "Users & Persons",
+            "pages": [
+              "api/users/overview",
+              "api/users/persons"
+            ]
+          },
+          {
+            "group": "Properties",
+            "pages": [
+              "api/properties/overview",
+              "api/properties/images",
+              "api/properties/documents"
+            ]
+          },
+          {
+            "group": "Visits & Calendar",
+            "pages": [
+              "api/visits/overview",
+              "api/visits/requests",
+              "api/visits/reassignments"
+            ]
+          },
+          {
+            "group": "Roles & Notifications",
+            "pages": [
+              "api/roles",
+              "api/notifications"
+            ]
+          }
+        ]
+      }
+    ]
+  },
+  "keyFeatures": [
+    "JWT-based authentication with refresh token support and account lockout",
+    "Role-based access control with granular permissions (ADMIN, AGENT, OWNER, INTERESTED_CLIENT)",
+    "Complete property listing management with image/document storage via MinIO",
+    "Visit scheduling with conflict detection, client requests, and agent reassignment",
+    "Spring Cloud Gateway as unified API entry point with automatic JWT validation",
+    "Eureka service discovery for dynamic inter-service communication via OpenFeign",
+    "Email notifications via MailHog (dev) with audit logging",
+    "Polymorphic person profiles (Admin, Employee, Owner, InterestedClient)",
+    "Property favorites tracking with history for clients",
+    "Automated multi-service launcher with ordered startup"
+  ],
+  "publicApiSurface": [
+    "POST /auth/login",
+    "POST /auth/refresh",
+    "POST /auth/logout",
+    "POST /auth/change-password",
+    "POST /auth/reset-password",
+    "GET /users",
+    "POST /users",
+    "GET /users/{id}",
+    "PUT /users/{id}",
+    "GET /persons",
+    "POST /persons",
+    "GET /persons/{id}",
+    "PUT /persons/{id}",
+    "PUT /persons/{id}/deactivate",
+    "GET /persons/by-auth/{authUserId}",
+    "GET /roles",
+    "GET /permissions",
+    "GET /properties",
+    "POST /properties",
+    "GET /properties/{id}",
+    "PATCH /properties/{id}/assign-agent",
+    "PATCH /properties/{id}/price",
+    "PATCH /properties/{id}/status",
+    "DELETE /properties/{id}",
+    "POST /properties/{id}/images/upload-url",
+    "POST /properties/{id}/images/confirm",
+    "POST /documents/upload-url",
+    "POST /documents/confirm",
+    "GET /documents/property/{propertyId}",
+    "POST /api/visits",
+    "GET /api/calendar",
+    "GET /api/visits/agenda",
+    "PATCH /api/visits/{id}/cancel",
+    "POST /api/visit-requests",
+    "PATCH /api/visit-requests/{id}/accept",
+    "PATCH /api/visit-requests/{id}/reject",
+    "POST /api/visits/{id}/reassignment",
+    "PUT /api/reassignments/{id}/reply",
+    "GET /api/favoritos",
+    "POST /api/favoritos",
+    "POST /notifications/credentials"
+  ]
+}

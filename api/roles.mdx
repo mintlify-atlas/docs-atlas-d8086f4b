@@ -1,0 +1,467 @@
+---
+title: 'Roles & permissions'
+description: 'Manage the roles and permission catalog that control what each user can do in the platform.'
+---
+
+Roles and permissions are managed by the **access-control-service**. Each role embeds a list of permissions; users are assigned one or more roles. The platform ships with four built-in `SYSTEM` roles that cannot have their `code` changed. Administrators can create additional `CUSTOM` roles from any combination of catalog permissions.
+
+<Note>
+  Role data is cached in-memory using Caffeine with a 60-second TTL. After creating or updating a role, the cached list is evicted immediately, but individual role lookups (`findById`) are not cached — changes are visible on the next cache expiry window. Plan any bulk role changes accordingly.
+</Note>
+
+## Endpoints
+
+| Method | Path | Auth | Description |
+|--------|------|------|-------------|
+| `GET` | `/roles` | ADMIN | List all roles |
+| `GET` | `/roles/{id}` | ADMIN | Get a role by ID |
+| `GET` | `/roles/validate` | Public | Validate a set of role IDs |
+| `POST` | `/roles` | ADMIN | Create a custom role |
+| `PATCH` | `/roles/{id}` | ADMIN | Update a role |
+| `GET` | `/permissions` | ADMIN | List all permissions in the catalog |
+
+---
+
+## Built-in roles
+
+The following roles are seeded automatically and have `type: "SYSTEM"`.
+
+| Code | Name | Description |
+|------|------|-------------|
+| `ADMIN` | Administrator | Full system access across all resources |
+| `AGENT` | Agent | Manage properties, users, and visits |
+| `OWNER` | Owner | View own properties |
+| `INTERESTED_CLIENT` | Interested client | Browse properties and submit visit requests |
+
+---
+
+## GET /roles
+
+Returns all roles in the system.
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+### Response
+
+<ResponseField name="[]" type="object[]">
+  Array of role objects.
+
+  <Expandable title="Role object fields">
+    <ResponseField name="id" type="string">
+      MongoDB document `_id`. Example: `"rol_admin"`.
+    </ResponseField>
+    <ResponseField name="code" type="string">
+      Unique role code in uppercase. Example: `"ADMIN"`, `"AGENT"`.
+    </ResponseField>
+    <ResponseField name="name" type="string">
+      Human-readable role name. Example: `"Administrator"`.
+    </ResponseField>
+    <ResponseField name="description" type="string">
+      Brief description of what the role grants.
+    </ResponseField>
+    <ResponseField name="type" type="string">
+      `SYSTEM` for built-in roles; `CUSTOM` for administrator-created roles.
+    </ResponseField>
+    <ResponseField name="active" type="boolean">
+      Whether the role is currently active.
+    </ResponseField>
+    <ResponseField name="permissions" type="object[]">
+      Embedded list of permissions assigned to this role.
+
+      <Expandable title="Permission entry fields">
+        <ResponseField name="resource" type="string">
+          The resource being protected. Example: `"properties"`, `"users"`.
+        </ResponseField>
+        <ResponseField name="action" type="string">
+          The action allowed on the resource. Example: `"create"`, `"login"`.
+        </ResponseField>
+        <ResponseField name="scope" type="string">
+          Access scope: `ANY` (all records), `OWN` (only own records), `ASSIGNED`, or `MATCHED`.
+        </ResponseField>
+      </Expandable>
+    </ResponseField>
+    <ResponseField name="version" type="number">
+      Optimistic-locking version counter. Increments on each update.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url https://api.example.com/roles \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+[
+  {
+    "id": "rol_admin",
+    "code": "ADMIN",
+    "name": "Administrator",
+    "description": "Full system access",
+    "type": "SYSTEM",
+    "active": true,
+    "permissions": [
+      { "resource": "auth", "action": "login", "scope": "ANY" },
+      { "resource": "users", "action": "create", "scope": "ANY" },
+      { "resource": "properties", "action": "create", "scope": "ANY" }
+    ],
+    "version": 1
+  },
+  {
+    "id": "rol_agent",
+    "code": "AGENT",
+    "name": "Agent",
+    "description": "Manage properties, users, and visits",
+    "type": "SYSTEM",
+    "active": true,
+    "permissions": [
+      { "resource": "properties", "action": "create", "scope": "ANY" }
+    ],
+    "version": 1
+  }
+]
+```
+
+</ResponseExample>
+
+---
+
+## GET /roles/{id}
+
+Returns a single role with its full embedded permission list.
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The role's `_id` in the `roles` collection. Example: `"rol_admin"`.
+</ParamField>
+
+### Response
+
+Returns a single [role object](#response). See the fields described under [GET /roles](#get-roles).
+
+| Status | Reason |
+|--------|--------|
+| `200 OK` | Role found and returned. |
+| `404 Not Found` | No role exists with the given ID. |
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url https://api.example.com/roles/rol_admin \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+{
+  "id": "rol_admin",
+  "code": "ADMIN",
+  "name": "Administrator",
+  "description": "Full system access",
+  "type": "SYSTEM",
+  "active": true,
+  "permissions": [
+    { "resource": "auth", "action": "login", "scope": "ANY" },
+    { "resource": "users", "action": "create", "scope": "ANY" },
+    { "resource": "properties", "action": "create", "scope": "ANY" }
+  ],
+  "version": 1
+}
+```
+
+</ResponseExample>
+
+---
+
+## GET /roles/validate
+
+Validates that all supplied role IDs exist in the database. Used internally by other microservices (for example, the identity-service validates role IDs before assigning them to a new user).
+
+<Info>
+  This endpoint requires no authentication. It is called by peer services during user-creation flows, not by external API clients.
+</Info>
+
+### Query parameters
+
+<ParamField query="ids" type="string[]" required>
+  One or more role IDs to validate. Supply as repeated query parameters: `?ids=rol_admin&ids=rol_agent`.
+</ParamField>
+
+### Response
+
+Returns a plain `boolean`: `true` if every supplied ID resolves to an existing role, `false` if any ID is not found.
+
+| Status | Reason |
+|--------|--------|
+| `200 OK` | Request processed. Check the response body for the result. |
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url 'https://api.example.com/roles/validate?ids=rol_admin&ids=rol_agent'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK — all valid
+true
+```
+
+```json 200 OK — one or more IDs not found
+false
+```
+
+</ResponseExample>
+
+---
+
+## POST /roles
+
+Creates a new `CUSTOM` role. The `code` is stored uppercased and trimmed. Both `code` and `name` must be unique across all existing roles. Every permission entry in the request body is validated against the permissions catalog before the role is saved.
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+### Request body
+
+<ParamField body="code" type="string" required>
+  Unique role code. Stored as uppercase. Example: `"PROPERTY_VIEWER"`. Returns `409 Conflict` if already taken.
+</ParamField>
+
+<ParamField body="name" type="string" required>
+  Human-readable name. Must be unique. Example: `"Property Viewer"`.
+</ParamField>
+
+<ParamField body="description" type="string" required>
+  Short description of the role's purpose.
+</ParamField>
+
+<ParamField body="permissions" type="object[]" required>
+  Non-empty list of permissions to embed in the role. Each entry must match an active record in the permissions catalog (validated by `resource` + `action` + `scope`).
+
+  <Expandable title="Permission entry fields">
+    <ParamField body="permissions[].resource" type="string" required>
+      The resource to protect. Must match a catalog entry. Example: `"properties"`.
+    </ParamField>
+    <ParamField body="permissions[].action" type="string" required>
+      The action to allow. Must match a catalog entry. Example: `"create"`.
+    </ParamField>
+    <ParamField body="permissions[].scope" type="string" required>
+      Access scope. One of: `ANY`, `OWN`, `ASSIGNED`, `MATCHED`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+### Response
+
+Returns the created role object. HTTP status `201 Created`.
+
+| Status | Reason |
+|--------|--------|
+| `201 Created` | Role created successfully. |
+| `409 Conflict` | A role with the same `code` or `name` already exists. |
+| `400 Bad Request` | A permission entry does not exist in the catalog or validation failed. |
+
+<RequestExample>
+
+```bash cURL
+curl --request POST \
+  --url https://api.example.com/roles \
+  --header 'Authorization: Bearer <accessToken>' \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "code": "PROPERTY_VIEWER",
+    "name": "Property Viewer",
+    "description": "Read-only access to property listings",
+    "permissions": [
+      { "resource": "properties", "action": "create", "scope": "ANY" },
+      { "resource": "auth", "action": "login", "scope": "ANY" }
+    ]
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 201 Created
+{
+  "id": "683abc1234567890cd",
+  "code": "PROPERTY_VIEWER",
+  "name": "Property Viewer",
+  "description": "Read-only access to property listings",
+  "type": "CUSTOM",
+  "active": true,
+  "permissions": [
+    { "resource": "properties", "action": "create", "scope": "ANY" },
+    { "resource": "auth", "action": "login", "scope": "ANY" }
+  ],
+  "version": 1
+}
+```
+
+</ResponseExample>
+
+---
+
+## PATCH /roles/{id}
+
+Updates an existing role. You can change the name, description, permission list, and active status. The `code` and `type` fields cannot be changed through this endpoint — `code` is immutable once set (especially for `SYSTEM` roles).
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+### Path parameters
+
+<ParamField path="id" type="string" required>
+  The `_id` of the role to update.
+</ParamField>
+
+### Request body
+
+All fields are required by the server (the underlying `UpdateRoleRequest` validates them as `@NotBlank` / `@NotEmpty`).
+
+<ParamField body="name" type="string" required>
+  Updated human-readable name. Must remain unique.
+</ParamField>
+
+<ParamField body="description" type="string" required>
+  Updated description.
+</ParamField>
+
+<ParamField body="permissions" type="object[]" required>
+  New permission list to replace the existing one. Same validation rules as [POST /roles](#post-roles) apply.
+
+  <Expandable title="Permission entry fields">
+    <ParamField body="permissions[].resource" type="string" required>
+      The resource to protect.
+    </ParamField>
+    <ParamField body="permissions[].action" type="string" required>
+      The action to allow.
+    </ParamField>
+    <ParamField body="permissions[].scope" type="string" required>
+      Access scope: `ANY`, `OWN`, `ASSIGNED`, or `MATCHED`.
+    </ParamField>
+  </Expandable>
+</ParamField>
+
+<ParamField body="active" type="boolean">
+  Set to `false` to deactivate the role. Omit to keep the current value.
+</ParamField>
+
+### Response
+
+Returns the updated role object with an incremented `version`.
+
+| Status | Reason |
+|--------|--------|
+| `200 OK` | Role updated successfully. |
+| `404 Not Found` | No role exists with the given ID. |
+| `400 Bad Request` | A permission entry does not exist in the catalog. |
+
+---
+
+## GET /permissions
+
+Returns all permission entries in the catalog. Use this list to discover valid `resource` / `action` / `scope` combinations when building a custom role.
+
+<Warning>
+  Requires role: `ADMIN`
+</Warning>
+
+<Note>
+  The permissions catalog is also cached via Caffeine (cache name `permissionsCatalog`, 60-second TTL, max 500 entries). Creating or modifying catalog entries directly in the database requires waiting for cache expiry before the change is reflected.
+</Note>
+
+### Response
+
+<ResponseField name="[]" type="object[]">
+  Array of permission catalog objects.
+
+  <Expandable title="Permission catalog fields">
+    <ResponseField name="id" type="string">
+      MongoDB document `_id`. Example: `"perm_auth_login"`.
+    </ResponseField>
+    <ResponseField name="resource" type="string">
+      The resource being protected. Example: `"properties"`, `"users"`, `"auth"`.
+    </ResponseField>
+    <ResponseField name="action" type="string">
+      The action controlled by this permission. Example: `"create"`, `"login"`.
+    </ResponseField>
+    <ResponseField name="scope" type="string">
+      Access scope: `ANY`, `OWN`, `ASSIGNED`, or `MATCHED`.
+    </ResponseField>
+    <ResponseField name="description" type="string">
+      Human-readable description of the permission.
+    </ResponseField>
+    <ResponseField name="active" type="boolean">
+      Only active permissions (`true`) are accepted when creating or updating roles.
+    </ResponseField>
+  </Expandable>
+</ResponseField>
+
+<RequestExample>
+
+```bash cURL
+curl --request GET \
+  --url https://api.example.com/permissions \
+  --header 'Authorization: Bearer <accessToken>'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+[
+  {
+    "id": "perm_auth_login",
+    "resource": "auth",
+    "action": "login",
+    "scope": "ANY",
+    "description": "Login",
+    "active": true
+  },
+  {
+    "id": "perm_users_create",
+    "resource": "users",
+    "action": "create",
+    "scope": "ANY",
+    "description": "Create users",
+    "active": true
+  },
+  {
+    "id": "perm_props_create",
+    "resource": "properties",
+    "action": "create",
+    "scope": "ANY",
+    "description": "Create props",
+    "active": true
+  }
+]
+```
+
+</ResponseExample>

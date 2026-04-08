@@ -1,0 +1,350 @@
+---
+title: "Microservices"
+description: "Detailed reference for each of the 8 microservices in the Droca Inmob backend: purpose, port, key functionality, MongoDB collections, and Feign client dependencies."
+keywords: ["microservices", "spring boot", "feign", "mongodb", "eureka", "jwt"]
+---
+
+The backend is composed of 8 Spring Boot services. Every service registers with the Eureka server at startup and is accessible through the API Gateway on port 8080.
+
+---
+
+## 1. service-registry
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8761</Card>
+  <Card title="Technology" icon="circle-nodes">Spring Cloud Netflix Eureka Server</Card>
+</CardGroup>
+
+The service registry is the foundation of service discovery. All other services register their hostname and port here at startup. The API Gateway and all Feign clients resolve `lb://SERVICE-NAME` URIs by querying this registry.
+
+**Key configuration:**
+
+```yaml
+# service-registry/src/main/resources/application.yaml
+server:
+  port: 8761
+
+eureka:
+  client:
+    register-with-eureka: false  # does not register itself
+    fetch-registry: false
+  server:
+    wait-time-in-ms-when-sync-empty: 0
+```
+
+**Dashboard:** `http://localhost:8761` — shows all registered service instances and their health status.
+
+<Warning>
+  This service must be fully started before any other service. If it is down, all Feign calls and gateway routing will fail.
+</Warning>
+
+---
+
+## 2. api-gateway
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8080</Card>
+  <Card title="Technology" icon="circle-nodes">Spring Cloud Gateway</Card>
+</CardGroup>
+
+The API Gateway is the single entry point for all external traffic. It is responsible for JWT validation and request routing to downstream services via Eureka.
+
+### Routes
+
+| Route ID | Path predicates | Target service |
+|---|---|---|
+| `identity-service` | `/auth/**`, `/users/**` | `lb://IDENTITY-SERVICE` |
+| `access-control-service` | `/roles/**`, `/permissions/**` | `lb://ACCESS-CONTROL-SERVICE` |
+| `notification-service` | `/notifications/**` | `lb://NOTIFICATION-SERVICE` |
+| `property-service` | `/properties/**`, `/documents/**` | `lb://PROPERTY-SERVICE` |
+| `user-service` | `/persons/**`, `/audit-logs/**` | `lb://USER-SERVICE` |
+| `visit-calendar-service` | `/api/calendar/**`, `/api/visits/**`, `/api/visit-requests/**` | `lb://visit-calendar-service` |
+| `request-reassignment` | `POST /api/visits/*/reassignment` | `lb://visit-calendar-service` |
+| `reply-reassignment` | `PUT /api/reassignments/*/reply` | `lb://visit-calendar-service` |
+| `received-reassignments` | `GET /api/reassignments/received` | `lb://visit-calendar-service` |
+| `count-pending-reassignments` | `GET /api/reassignments/pending/count` | `lb://visit-calendar-service` |
+| `favorites-route` | `/api/favoritos/**` | `lb://USER-SERVICE` |
+
+### AuthenticationFilter
+
+Every route applies `AuthenticationFilter`. The filter:
+
+1. Passes `OPTIONS` requests through (CORS preflight).
+2. Checks for the `X-Service-Name` header — if present, skips auth (intra-service bypass).
+3. Allows requests to public endpoints (`/auth/login`, `/auth/logout`, `/auth/refresh`, `/auth/forgot-password`, `/auth/reset-password`) without a token.
+4. Validates the `Authorization: Bearer <token>` JWT using HMAC-SHA256.
+5. Extracts `sub` (user ID) and `roles` claims and injects them as `X-Auth-User-Id` and `X-Auth-Roles` headers for downstream services.
+
+**MongoDB collections owned:** none (stateless).
+
+---
+
+## 3. identity-service
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8081</Card>
+  <Card title="MongoDB collection" icon="database">`users`</Card>
+</CardGroup>
+
+Handles all authentication concerns: login, JWT issuance, refresh tokens, password management, and user account lifecycle.
+
+### Key endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/auth/login` | Authenticate with email and password, receive access + refresh tokens |
+| `POST` | `/auth/refresh` | Exchange a refresh token for a new access token |
+| `POST` | `/auth/change-password` | Change password (requires current password) |
+| `POST` | `/auth/forgot-password` | Trigger temporary password email |
+| `GET` | `/users/{id}` | Fetch a user document by ID |
+| `POST` | `/users` | Create a new user account |
+| `PUT` | `/users/{id}` | Update user fields |
+| `DELETE` | `/users/{id}` | Soft-delete / deactivate a user |
+
+### JWT token structure
+
+Tokens are HMAC-SHA256 signed JWTs. The `JwtService` embeds the following claims:
+
+```java
+Jwts.builder()
+    .setSubject(principal.userId())        // MongoDB _id
+    .claim("email",    principal.email())
+    .claim("roles",    principal.roleIds()) // list of role IDs
+    .claim("userType", principal.userType())
+    .claim("status",   principal.status())
+    .setIssuedAt(...)
+    .setExpiration(...)
+    .signWith(secretKey)
+```
+
+The expiry duration is controlled by `app.jwt.accessTokenExpirationSeconds`.
+
+### Feign clients
+
+| Client interface | Target service | Purpose |
+|---|---|---|
+| `UserServiceClient` | `user-service` | Create / update / delete person profile on user creation or deletion |
+| `NotificationClient` | `notification-service` | Send temporary credential emails to new users |
+
+`RoleClientService` reads the `roles` collection directly via the native MongoDB driver (bypassing a Feign call) to validate role IDs and resolve role codes during login.
+
+**MongoDB collections owned:** `users`
+
+---
+
+## 4. access-control-service
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8082</Card>
+  <Card title="MongoDB collections" icon="database">`roles`, `permissions_catalog`</Card>
+</CardGroup>
+
+Manages roles and the granular permissions catalog. Roles embed a list of `PermissionEntry` objects (resource + action + scope). Roles are either `SYSTEM` (built-in, seeded) or `CUSTOM` (user-defined).
+
+### Key endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/roles` | List all roles |
+| `POST` | `/roles` | Create a new role |
+| `PUT` | `/roles/{id}` | Update role fields or assigned permissions |
+| `GET` | `/roles/validate?ids=...` | Validate that a list of role IDs exists and are active |
+| `GET` | `/permissions` | List the permissions catalog |
+| `POST` | `/permissions` | Register a new permission entry |
+
+### Caching
+
+Roles and the permissions catalog are cached in memory using **Caffeine**:
+
+```java
+// CacheConfig.java
+CaffeineCacheManager cacheManager = new CaffeineCacheManager("roles", "permissionsCatalog");
+cacheManager.setCaffeine(
+    Caffeine.newBuilder()
+        .expireAfterWrite(60, TimeUnit.SECONDS)
+        .maximumSize(500)
+);
+```
+
+Cache entries expire 60 seconds after write with a maximum of 500 entries per cache.
+
+### Feign clients
+
+This service has no outbound Feign clients. It is a dependency of other services.
+
+**MongoDB collections owned:** `roles`, `permissions_catalog`
+
+---
+
+## 5. notification-service
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8083</Card>
+  <Card title="MongoDB collection" icon="database">`email_logs`</Card>
+</CardGroup>
+
+Sends transactional emails using **Spring JavaMailSender** and persists a log of every send attempt to MongoDB. In development, it targets MailHog (`localhost:1025`).
+
+### Key endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `POST` | `/notifications/credentials` | Send a temporary credentials email to a new user |
+
+The `credentials` endpoint is called by `identity-service` via Feign whenever a new user is created. It sends the user's email address, full name, and temporary password, and writes an `EmailLogDocument` record with the outcome.
+
+### Email log statuses
+
+```java
+// NotificationStatus.java
+SENT     // JavaMail delivered without exception
+FAILED   // JavaMail threw an exception; errorMessage is populated
+```
+
+**MongoDB collections owned:** `email_logs`
+
+---
+
+## 6. user-service
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8084</Card>
+  <Card title="MongoDB collections" icon="database">`persons`, `favorites`, `favorite_history`, `audit_logs`</Card>
+</CardGroup>
+
+Manages extended person profiles. All profiles are stored in a single `persons` collection using a **polymorphic document pattern** — the `_class` discriminator field selects the concrete subtype at read time.
+
+### Person subtypes
+
+| `_class` value | Java class | Extra fields |
+|---|---|---|
+| `admin` | `AdminDocument` | (none beyond base) |
+| `employee` | `EmployeeDocument` | `department`, `position`, `hireDate`, `assignedClientIds` |
+| `owner` | `OwnerDocument` | `taxId`, `address`, `propertyIds` |
+| `interested_client` | `InterestedClientDocument` | `preferredContactMethod`, `budget`, `preferredZone`, `preferredPropertyType`, `preferredRooms`, `activo`, `lastActivityDate`, `fechaBaja`, `motivoBaja` |
+
+### Key endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/persons` | List persons (filter by type) |
+| `POST` | `/persons` | Create a person profile (called by identity-service via Feign) |
+| `GET` | `/persons/{id}` | Get person by ID |
+| `GET` | `/persons/by-auth/{authUserId}` | Get person by auth user ID |
+| `PUT` | `/persons/by-auth/{authUserId}` | Update person profile |
+| `DELETE` | `/persons/{id}` | Delete person profile |
+| `GET` | `/api/favoritos/{authUserId}` | List a client's favourite properties |
+| `POST` | `/api/favoritos/{authUserId}/{propertyId}` | Toggle a property favourite |
+| `GET` | `/audit-logs` | List person change audit logs |
+
+### Feign clients
+
+| Client interface | Target service | Purpose |
+|---|---|---|
+| `IdentityClient` | `identity-service` | Fetch user status and role IDs for cross-validation |
+| `AccessControlClient` | `access-control-service` | Validate that role IDs exist before assigning them to a person |
+
+**MongoDB collections owned:** `persons`, `favorites`, `favorite_history`, `audit_logs`
+
+---
+
+## 7. property-service
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8085</Card>
+  <Card title="MongoDB collection" icon="database">`properties`</Card>
+</CardGroup>
+
+Provides full CRUD for real-estate properties and handles image/document storage via **MinIO**. It tracks the full history of price changes, agent assignments, and status transitions as embedded arrays on each document.
+
+### Key endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/properties` | List properties (filter by status, type, agent, owner) |
+| `POST` | `/properties` | Create a property |
+| `GET` | `/properties/{id}` | Get property details |
+| `PUT` | `/properties/{id}` | Update property fields |
+| `DELETE` | `/properties/{id}` | Soft-delete (sets `deleted: true`) |
+| `PUT` | `/properties/{id}/assign-agent` | Assign an agent, appends to `assignmentHistory` |
+| `PUT` | `/properties/{id}/assign-owner` | Assign an owner |
+| `PUT` | `/properties/{id}/price` | Update price, appends to `priceHistory` |
+| `PUT` | `/properties/{id}/status` | Update status, appends to `statusHistory` |
+| `POST` | `/properties/{id}/images/upload-url` | Generate a MinIO pre-signed upload URL |
+| `POST` | `/properties/{id}/images/confirm` | Confirm upload and add URL to `imageUrls` |
+| `DELETE` | `/properties/{id}/images/{imageKey}` | Remove an image from MinIO and the document |
+| `POST` | `/documents/upload-url` | Generate a MinIO pre-signed URL for a legal document |
+| `POST` | `/documents/confirm` | Confirm document upload |
+
+### MinIO configuration
+
+```yaml
+minio:
+  endpoint:    http://localhost:9000
+  access-key:  minioadmin
+  secret-key:  minioadmin
+  bucket:      properties    # property images
+  documents:
+    bucket:    documents     # legal documents
+```
+
+### Feign clients
+
+| Client interface | Target service | Purpose |
+|---|---|---|
+| `IdentityClient` | `identity-service` | Verify agent and owner user status before assignment |
+
+**MongoDB collections owned:** `properties`
+
+---
+
+## 8. visit-calendar-service
+
+<CardGroup cols={2}>
+  <Card title="Port" icon="server">8086</Card>
+  <Card title="MongoDB collections" icon="database">`calendar_events`, `visit_requests`, `reassignment_requests`</Card>
+</CardGroup>
+
+Manages the visit lifecycle: clients submit `VisitRequest` documents, agents accept/reject them, confirmed visits become `CalendarEvent` documents, and agents can request `ReassignmentRequest` to transfer a booked visit to a colleague.
+
+### Key endpoints
+
+| Method | Path | Description |
+|---|---|---|
+| `GET` | `/api/calendar/events` | Retrieve calendar events with date-range and optional agent/property filters |
+| `POST` | `/api/calendar/events` | Create a calendar event (agent-initiated visit) |
+| `GET` | `/api/calendar/events/{id}` | Get a single event |
+| `PUT` | `/api/calendar/events/{id}/cancel` | Cancel a calendar event |
+| `GET` | `/api/calendar/conflict-check` | Check for scheduling conflicts before creating an event |
+| `GET` | `/api/calendar/agenda` | Get an agent's day agenda |
+| `GET` | `/api/visit-requests` | List visit requests for the current agent |
+| `POST` | `/api/visits` | Submit a visit request (client-initiated) |
+| `PUT` | `/api/visits/{id}/accept` | Accept a visit request and create a calendar event |
+| `PUT` | `/api/visits/{id}/reject` | Reject a visit request |
+| `POST` | `/api/visits/{id}/reassignment` | Request reassignment of a visit to another agent |
+| `PUT` | `/api/reassignments/{id}/reply` | Accept or reject a reassignment request |
+| `GET` | `/api/reassignments/received` | List incoming reassignment requests |
+| `GET` | `/api/reassignments/pending/count` | Count pending reassignment requests (notification badge) |
+
+### Conflict detection
+
+Before creating any calendar event the service queries MongoDB for overlapping events on the same property:
+
+```java
+// CalendarEventRepository
+@Query("{ 'propertyId': ?0, 'startTime': { $lt: ?2 }, 'endTime': { $gt: ?1 }, " +
+       "'status': { $nin: ['CANCELLED'] } }")
+List<CalendarEvent> findConflictingEventsForNew(String propertyId,
+                                                LocalDateTime start,
+                                                LocalDateTime end);
+```
+
+This query is accelerated by the compound index `property_time_idx` on `{ propertyId, startTime, endTime }`.
+
+When a conflict is found the service returns a suggested alternative start time (30 minutes after the last conflicting event ends) rather than a plain error.
+
+### Feign clients
+
+This service has no outbound Feign clients. It relies on `X-Auth-User-Id` and `X-Auth-Roles` headers injected by the gateway.
+
+**MongoDB collections owned:** `calendar_events`, `visit_requests`, `reassignment_requests`

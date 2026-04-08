@@ -1,0 +1,127 @@
+---
+title: 'Refresh token'
+description: 'Exchange a refresh token for a new access token without requiring re-login. Also documents logout.'
+api: 'POST /auth/refresh'
+---
+
+Use a valid refresh token to obtain a new JWT access token and a rotated refresh token. This keeps the user's session alive without prompting for credentials. This endpoint is **public** — no `Authorization` header is required.
+
+<Note>
+  Refresh tokens are **rotated** on every call: the old token is invalidated and a new one is issued. Store the latest `refreshToken` from each response.
+</Note>
+
+## Request body
+
+<ParamField body="refreshToken" type="string" required>
+  The refresh token received from a previous [POST /auth/login](/api/auth/login) or `/auth/refresh` response.
+</ParamField>
+
+## Response
+
+<ResponseField name="accessToken" type="string">
+  New signed JWT access token. Valid for **3600 seconds** (1 hour).
+</ResponseField>
+
+<ResponseField name="refreshToken" type="string">
+  New refresh token (UUID v4). Valid for **7 days** from the time of this response. The previous refresh token is immediately invalidated.
+</ResponseField>
+
+<ResponseField name="tokenType" type="string">
+  Always `"Bearer"`.
+</ResponseField>
+
+<ResponseField name="expiresIn" type="number">
+  Access token lifetime in seconds. Always `3600`.
+</ResponseField>
+
+<ResponseField name="mustChangePassword" type="boolean">
+  Reflects whether the user still has a pending password change requirement.
+</ResponseField>
+
+## Error responses
+
+| Status | Reason |
+|--------|--------|
+| `400 Bad Request` | Request body failed validation (missing `refreshToken`). |
+| `401 Unauthorized` | Refresh token is invalid, has already been used, or has expired. The user must log in again. |
+
+<Warning>
+  Refresh tokens expire after **7 days**. After expiry the user must authenticate via [POST /auth/login](/api/auth/login) to start a new session.
+</Warning>
+
+## Examples
+
+<RequestExample>
+
+```bash cURL
+curl --request POST \
+  --url https://api.example.com/auth/refresh \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "refreshToken": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+  }'
+```
+
+</RequestExample>
+
+<ResponseExample>
+
+```json 200 OK
+{
+  "accessToken": "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiI2NjQxYWJjZDEyMzQ1Njc4OTAiLCJlbWFpbCI6ImFuYS5nYXJjaWFAZXhhbXBsZS5jb20iLCJyb2xlcyI6WyJBRE1JTiJdLCJ1c2VyVHlwZSI6IkFETUlOIiwic3RhdHVzIjoiQUNUSVZFIiwiaWF0IjoxNzE2MDAzNjAwLCJleHAiOjE3MTYwMDcyMDB9.signature",
+  "refreshToken": "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+  "tokenType": "Bearer",
+  "expiresIn": 3600,
+  "mustChangePassword": false
+}
+```
+
+```json 401 Unauthorized
+{
+  "type": "about:blank",
+  "title": "Unauthorized",
+  "status": 401,
+  "detail": "Invalid or expired refresh token"
+}
+```
+
+</ResponseExample>
+
+---
+
+## Logout
+
+`POST /auth/logout`
+
+Invalidate the current refresh token, ending the user's session. After logout the refresh token cannot be used to obtain new access tokens. This endpoint is **public**.
+
+<Note>
+  Access tokens are not revoked server-side — they remain technically valid until their 1-hour expiry. Discard the token on the client immediately after logout.
+</Note>
+
+### Request body
+
+<ParamField body="refreshToken" type="string" required>
+  The refresh token to invalidate.
+</ParamField>
+
+### Response
+
+Returns `204 No Content` on success. No response body is returned.
+
+If the provided `refreshToken` does not match any active session, the endpoint still returns `204` (idempotent).
+
+### Example
+
+<RequestExample>
+
+```bash cURL — logout
+curl --request POST \
+  --url https://api.example.com/auth/logout \
+  --header 'Content-Type: application/json' \
+  --data '{
+    "refreshToken": "a1b2c3d4-e5f6-7890-abcd-ef1234567890"
+  }'
+```
+
+</RequestExample>

@@ -1,0 +1,397 @@
+---
+title: 'Property Management'
+description: 'Create and manage properties, upload images and documents via MinIO presigned URLs, and track price and assignment history.'
+keywords: ['properties', 'images', 'documents', 'MinIO', 'presigned URL', 'VENTA', 'ALQUILER']
+---
+
+## Property types and operations
+
+**Property types** (`type` field):
+
+| Value | Description |
+|---|---|
+| `CASA` | House |
+| `APARTAMENTO` | Apartment |
+| `LOCAL` | Commercial unit |
+| `TERRENO` | Land |
+
+**Operation types** (`operationType` field):
+
+| Value | Description |
+|---|---|
+| `VENTA` | For sale |
+| `ALQUILER` | For rent |
+| `ANTICRETICO` | Bolivian long-term deposit-based lease |
+
+## Property lifecycle
+
+```
+Created (by AGENT/ADMIN)
+  → DISPONIBLE          — available for showings
+  → Agent assigned      — PATCH /{id}/assign-agent
+  → Shown to clients    — visit requests / direct visits
+  → VENDIDO / ALQUILADO — closed deal
+  → Soft-deleted        — DELETE /{id} (ADMIN only, sets deleted=true)
+```
+
+Status and assignment changes are tracked automatically in `statusHistory` and `assignmentHistory` arrays on the property document.
+
+---
+
+## Core CRUD
+
+### List properties
+
+`GET /properties` supports filtering, sorting, and pagination. Results are role-aware: agents see only their own properties by default; admins see all.
+
+| Parameter | Type | Description |
+|---|---|---|
+| `title` | string | Partial title match |
+| `type` | string | `CASA`, `APARTAMENTO`, `LOCAL`, `TERRENO` |
+| `status` | string | `DISPONIBLE`, `VENDIDO`, etc. |
+| `operationType` | enum | `VENTA`, `ALQUILER`, `ANTICRETICO` |
+| `minPrice` | number | Minimum price |
+| `maxPrice` | number | Maximum price |
+| `agentId` | string | Filter by assigned agent |
+| `sortBy` | string | Field to sort by (default: `price`) |
+| `sortOrder` | string | `ASC` or `DESC` (default: `ASC`) |
+| `page` | integer | Zero-based page number (default: `0`) |
+| `pageSize` | integer | Results per page (default: `9`) |
+
+```bash
+# Available houses under $200,000, newest first
+curl "https://api.example.com/properties?type=CASA&status=DISPONIBLE&maxPrice=200000&sortBy=price&sortOrder=ASC&page=0&pageSize=9" \
+  -H "Authorization: Bearer <token>"
+```
+
+The response is a paginated map:
+
+```json
+{
+  "content": [...],
+  "page": 0,
+  "pageSize": 9,
+  "totalElements": 24,
+  "totalPages": 3
+}
+```
+
+### Get a property by ID
+
+```bash
+curl https://api.example.com/properties/prop_venta_001 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Get properties by agent
+
+```bash
+curl https://api.example.com/properties/agent/usr_test_agent_1 \
+  -H "Authorization: Bearer <token>"
+```
+
+### Create a property
+
+Requires `AGENT` or `ADMIN`. The `X-Auth-User-Id` header is used as the `createdBy` value and the initial assigned agent.
+
+```bash
+curl -X POST https://api.example.com/properties \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_agent_1" \
+  -H "Content-Type: application/json" \
+  -d '{
+    "title": "Casa de Lujo Zona Sur",
+    "address": "Av. Principal 123",
+    "price": 250000.00,
+    "type": "CASA",
+    "operationType": "VENTA",
+    "m2": 300.0,
+    "rooms": 4,
+    "ownerId": "usr_test_owner_1",
+    "accessPolicy": ["ROLE_AGENT", "ROLE_ADMIN"]
+  }'
+```
+
+**Required fields:** `title`, `address`, `price` (positive), `type`, `operationType`, `m2` (positive), `rooms` (≥ 0).
+
+### Update status
+
+Requires `AGENT` or `ADMIN`. Both the user ID and roles are read from the security context.
+
+```bash
+curl -X PATCH https://api.example.com/properties/prop_venta_001/status \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_test_agent_1" \
+  -H "Content-Type: application/json" \
+  -d '{"status": "VENDIDO"}'
+```
+
+### Update price
+
+Requires `ADMIN`. Every price change is recorded in `priceHistory` with a timestamp and the admin's ID.
+
+```bash
+curl -X PATCH https://api.example.com/properties/prop_venta_001/price \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_admin_001" \
+  -H "Content-Type: application/json" \
+  -d '{"newPrice": 235000.00}'
+```
+
+### Assign agent
+
+Requires `ADMIN`. Each assignment is appended to `assignmentHistory`.
+
+```bash
+curl -X PATCH https://api.example.com/properties/prop_venta_001/assign-agent \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_admin_001" \
+  -H "Content-Type: application/json" \
+  -d '{"agentId": "usr_test_agent_2"}'
+```
+
+### Assign owner
+
+Requires `ADMIN`.
+
+```bash
+curl -X PATCH https://api.example.com/properties/prop_venta_001/assign-owner \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_admin_001" \
+  -H "Content-Type: application/json" \
+  -d '{"ownerId": "usr_test_owner_2"}'
+```
+
+### Soft delete
+
+Requires `ADMIN`. Sets `deleted=true`; the record is retained for history purposes.
+
+```bash
+curl -X DELETE https://api.example.com/properties/prop_venta_001 \
+  -H "Authorization: Bearer <token>" \
+  -H "X-Auth-User-Id: usr_admin_001"
+```
+
+---
+
+## Image management
+
+Images are uploaded directly to MinIO using a two-step presigned URL flow. This keeps binary data out of the API gateway and enables large uploads without proxy overhead.
+
+<Steps>
+  <Step title="Request a presigned upload URL">
+    Send the file metadata to get a time-limited URL pointing directly at MinIO.
+
+    ```bash
+    curl -X POST https://api.example.com/properties/prop_venta_001/images/upload-url \
+      -H "Authorization: Bearer <token>" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "fileName": "sala-principal.jpg",
+        "fileSize": 2048000,
+        "mimeType": "image/jpeg"
+      }'
+    ```
+
+    Response:
+
+    ```json
+    {
+      "uploadUrl": "https://minio.example.com/properties/prop_venta_001/images/sala-principal-uuid.jpg?X-Amz-Signature=...",
+      "objectKey": "properties/prop_venta_001/images/sala-principal-uuid.jpg"
+    }
+    ```
+  </Step>
+
+  <Step title="Upload directly to MinIO">
+    Use an HTTP `PUT` with the file body against the presigned URL. No `Authorization` header needed — the signature is embedded in the URL.
+
+    ```bash
+    curl -X PUT "<presignedUploadUrl>" \
+      -H "Content-Type: image/jpeg" \
+      --data-binary @sala-principal.jpg
+    ```
+  </Step>
+
+  <Step title="Confirm the upload">
+    Tell the property service that the upload succeeded. This attaches the image metadata to the property document.
+
+    ```bash
+    curl -X POST https://api.example.com/properties/prop_venta_001/images/confirm \
+      -H "Authorization: Bearer <token>" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "objectKey": "properties/prop_venta_001/images/sala-principal-uuid.jpg",
+        "originalFileName": "sala-principal.jpg",
+        "fileSize": 2048000,
+        "mimeType": "image/jpeg",
+        "isPrimary": true
+      }'
+    ```
+
+    The response is the updated `PropertyResponse` with the new image included in the `images` array.
+  </Step>
+</Steps>
+
+### Additional image operations
+
+**List all images for a property:**
+
+```bash
+curl https://api.example.com/properties/prop_venta_001/images \
+  -H "Authorization: Bearer <token>"
+```
+
+**Set the primary (cover) image:**
+
+```bash
+curl -X PUT https://api.example.com/properties/prop_venta_001/images/img_uuid_001/primary \
+  -H "Authorization: Bearer <token>"
+```
+
+**Reorder images** — send an ordered array of image IDs:
+
+```bash
+curl -X POST https://api.example.com/properties/prop_venta_001/images/reorder \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '["img_uuid_003", "img_uuid_001", "img_uuid_002"]'
+```
+
+**Delete an image:**
+
+```bash
+curl -X DELETE https://api.example.com/properties/prop_venta_001/images/img_uuid_001 \
+  -H "Authorization: Bearer <token>"
+```
+
+---
+
+## Document management
+
+Documents (contracts, deeds, etc.) follow the same two-step presigned URL pattern as images but use the `/documents` resource.
+
+<Steps>
+  <Step title="Request a presigned upload URL">
+
+    ```bash
+    curl -X POST https://api.example.com/documents/upload-url \
+      -H "Authorization: Bearer <token>" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "propertyId": "prop_venta_001",
+        "documentType": "EXCLUSIVITY_CONTRACT",
+        "fileName": "contrato-exclusividad.pdf",
+        "fileSize": 512000,
+        "mimeType": "application/pdf"
+      }'
+    ```
+
+    Response:
+
+    ```json
+    {
+      "uploadUrl": "https://minio.example.com/documents/prop_venta_001/...",
+      "objectKey": "documents/prop_venta_001/contrato-exclusividad-uuid.pdf"
+    }
+    ```
+  </Step>
+
+  <Step title="Upload directly to MinIO">
+
+    ```bash
+    curl -X PUT "<presignedUploadUrl>" \
+      -H "Content-Type: application/pdf" \
+      --data-binary @contrato-exclusividad.pdf
+    ```
+  </Step>
+
+  <Step title="Confirm the upload">
+
+    ```bash
+    curl -X POST https://api.example.com/documents/confirm \
+      -H "Authorization: Bearer <token>" \
+      -H "Content-Type: application/json" \
+      -d '{
+        "propertyId": "prop_venta_001",
+        "documentType": "EXCLUSIVITY_CONTRACT",
+        "objectKey": "documents/prop_venta_001/contrato-exclusividad-uuid.pdf",
+        "originalFileName": "contrato-exclusividad.pdf",
+        "fileSize": 512000,
+        "mimeType": "application/pdf"
+      }'
+    ```
+  </Step>
+</Steps>
+
+### Access control for documents
+
+Documents carry an access policy that determines which roles can download them. Only `ADMIN` can change these policies.
+
+```bash
+curl -X PATCH https://api.example.com/documents/doc_uuid_001/permissions \
+  -H "Authorization: Bearer <token>" \
+  -H "Content-Type: application/json" \
+  -d '{"accessPolicy": ["ROLE_ADMIN", "ROLE_AGENT", "ROLE_OWNER"]}'
+```
+
+### Retrieve documents
+
+```bash
+# All documents for a property (AGENT, ADMIN, or OWNER)
+curl https://api.example.com/documents/property/prop_venta_001 \
+  -H "Authorization: Bearer <token>"
+
+# Single document
+curl https://api.example.com/documents/doc_uuid_001 \
+  -H "Authorization: Bearer <token>"
+```
+
+Each document response includes a temporary `downloadUrl` valid for a limited time. To refresh an expired URL:
+
+```bash
+curl -X POST https://api.example.com/documents/doc_uuid_001/refresh-url \
+  -H "Authorization: Bearer <token>"
+```
+
+```json
+{
+  "temporaryDownloadUrl": "https://minio.example.com/...",
+  "expiresInSeconds": "3600"
+}
+```
+
+---
+
+## History tracking
+
+Price and assignment changes are recorded automatically — no extra API calls required.
+
+**View status history:**
+
+```bash
+curl https://api.example.com/properties/prop_venta_001/status-history \
+  -H "Authorization: Bearer <token>"
+```
+
+The full property response always includes `priceHistory` and `assignmentHistory` arrays, each entry containing the changed value, timestamp, and the ID of the user who made the change.
+
+---
+
+## Responsible party lookup
+
+Returns the current assigned agent and owner in a single call, useful for display in listing detail views.
+
+```bash
+curl https://api.example.com/properties/prop_venta_001/responsable \
+  -H "Authorization: Bearer <token>"
+```
+
+```json
+{
+  "agentId": "usr_test_agent_1",
+  "agentName": "John Doe",
+  "ownerId": "usr_test_owner_1",
+  "ownerName": "Mike Owner"
+}
+```
